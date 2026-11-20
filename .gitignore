@@ -5,6 +5,9 @@ releases/
 .claude/
 CLAUDE.md
 
+# Dev tool dependencies (scripts/dev/ui-harness), installed with npm ci, never shipped
+node_modules/
+
 # Logs, archives and server runtime files
 *.log
 *.zip
