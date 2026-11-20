@@ -17,9 +17,11 @@ This file is for working *on* BeamComp. To install and run it, see [README.md](R
 client/
   lua/ge/extensions/beamcomp/        GE (Game-Engine) extensions
   lua/vehicle/extensions/beamcomp/   VE (Vehicle-Engine) extensions
-  ui/modules/apps/BeamCompHud/       race HUD (AngularJS)
+  ui/modules/apps/BeamCompHud/       race HUD
   ui/modules/apps/BeamCompSetup/     race setup panel
   ui/modules/apps/BeamCompGridEditor/  grid editor panel
+  ui/modules/apps/BeamCompControls/  assist keys window
+  ui/modules/apps/BeamCompShared/    helpers the Vue apps import
 ```
 
 ## `shared/` is copied, not required
@@ -91,11 +93,25 @@ in-game while the client still runs the old zip. `init.lua` carries a `BUILD_MAR
 load:
 
 ```
-I|GELua.beamcomp| loaded (build tooltip-copy/2026-09-12)
+I|GELua.beamcomp_init.beamcomp.net| loaded (build 0.10.0-<item>-r1/<date>)
 ```
 
 Check for the current marker in `beamng.log` before concluding that a change did not work, and bump the
 marker when shipping a client-visible fix that needs an in-game re-test.
+
+## The UI apps
+
+The apps under `client/ui/modules/apps/` are moving from AngularJS to the game's own Vue runtime, one app at a
+time. A Vue app is an `app.vue` next to its `app.json`; while it is there, BeamNG never loads the app's `app.js`
+and `app.html`. The game compiles the `.vue` files when its UI starts, so there is no build step. Each Vue app
+logs which UI build it runs, the same string as `BUILD_MARKER`:
+
+```
+I|GELua.beamcomp_init.beamcomp.ui| controls window: vue app mounted (ui 0.10.0-<item>-r1/<date>, shared <version> from /ui/modules/apps/BeamCompShared)
+```
+
+`scripts/dev/ui-harness/` checks the Vue apps headless through BeamNG's own UI runtime, against the Angular
+originals: `npm ci`, then `npm run check` and `npm test` in that folder. Its README has the details.
 
 ## Building the download
 

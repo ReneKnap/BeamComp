@@ -26,7 +26,13 @@ const GAME_ALIASES = ['@/', '/src/', '/generated/'];
 
 // A game component an app draws with only after probing it, and the module export that lists the props the app
 // hands it. The in-app probe can only fall back when they are gone; this says so before anyone starts the game.
-const PROBED_COMPONENTS = [];
+const PROBED_COMPONENTS = [
+    {
+        importer: '/ui/modules/apps/BeamCompControls/ControlsWindow.vue',
+        name: 'BngBinding',
+        props: { module: '/ui/modules/apps/BeamCompControls/bindings.js', exportName: 'BINDING_PROPS' },
+    },
+];
 
 function vueAppFolders() {
     return fs.readdirSync(APPS_DIR, { withFileTypes: true })
