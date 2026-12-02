@@ -129,7 +129,7 @@ Two things it refuses to do:
 
 - **Invent a version.** It reads `PLUGIN_VERSION` from `server/main.lua`, so the number on the zip is
   the number the server reports back with `/beamcomp`. Bump it there.
-- **Ship a package that disagrees with itself.** The three `ui/modules/apps/*/app.json` carry their own
+- **Ship a package that disagrees with itself.** The four `ui/modules/apps/*/app.json` carry their own
   `version` because BeamNG reads them directly, and nothing at runtime compares them to the plugin. The
   packaging step does, and a mismatch stops the build.
 
