@@ -1,0 +1,290 @@
+// A green suite that cannot fail proves nothing. Each mutation below breaks one promise of the setup panel's Vue
+// sources in an in-memory copy (the files on disk are never touched) and names the check that must catch it. The test
+// first runs that check against the real sources, where it must pass, then against the mutant, where it must fail.
+// vfs.mutate throws when its pattern is absent, so a mutation that changed nothing cannot count as caught.
+//
+// Kept beside the app's other tests rather than in mutations.test.mjs, so the parts moving the other apps in parallel
+// do not edit one list.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createVfs } from '../lib/vfs.mjs';
+import { installDom } from '../lib/dom.mjs';
+import { assertParity } from './setup.scenarios.mjs';
+import { assertBuildersMatch, assertTipsMatch } from './setup.logic.mjs';
+import { assertEveryFieldGuarded, assertStylesheetVerbatim, assertTipKeysBothWays } from './setup.checks.mjs';
+
+await installDom();
+
+const SETUP = '/ui/modules/apps/BeamCompSetup';
+
+const parity = name => options => assertParity(name, options);
+
+const MUTATIONS = [
+    {
+        what: 'the race request builds its keys in another order',
+        file: `${SETUP}/form.js`,
+        find: '        force: !!form.force,\n        all: !!form.includeDeprecated,',
+        replace: '        all: !!form.includeDeprecated,\n        force: !!form.force,',
+        check: assertBuildersMatch,
+    },
+    {
+        what: 'a blank optional number is sent as 0',
+        file: `${SETUP}/form.js`,
+        find: "    if (value === '' || value === null || value === undefined) {\n        return undefined;\n    }",
+        replace: '    if (value === undefined) {\n        return undefined;\n    }',
+        check: assertBuildersMatch,
+    },
+    {
+        what: 'the structural compare counts keys that start with $',
+        file: `${SETUP}/form.js`,
+        find: "        const isExtra = !compared.has(key) && key.charAt(0) !== '$';",
+        replace: '        const isExtra = !compared.has(key);',
+        check: parity('the staged grid: the note, the idle Confirm, and a built request with $$hashKey'),
+    },
+    {
+        what: 'a stored form keeps $$hashKey',
+        file: `${SETUP}/form.js`,
+        find: "(key.startsWith('$$') ? undefined : item)",
+        replace: 'item',
+        check: parity('a restore fills the form once, cleans what an old build left, and arms the autosave'),
+    },
+    {
+        what: 'the autosave writes before the restore has landed',
+        file: `${SETUP}/panel.js`,
+        find: '        if (panel.autosaveArmed) {\n            scheduleStore();',
+        replace: '        if (true) {\n            scheduleStore();',
+        check: parity('a restore fills the form once, cleans what an old build left, and arms the autosave'),
+    },
+    {
+        what: 'a restored cap leaves the restrictions hidden',
+        file: `${SETUP}/panel.js`,
+        find: '            form.restrictVehicles = true;',
+        replace: '            form.restrictVehicles = false;',
+        check: parity('a restore fills the form once, cleans what an old build left, and arms the autosave'),
+    },
+    {
+        what: 'a server default is kept when GE no longer names it',
+        file: `${SETUP}/panel.js`,
+        find: '        data.serverDefaults = (payload && payload.serverDefaults) || null;',
+        replace: '        data.serverDefaults = (payload && payload.serverDefaults) || data.serverDefaults;',
+        check: parity('assist holds and the jump penalty name the defaults they were told'),
+    },
+    {
+        what: 'a dataset without car lists blanks the known set',
+        file: `${SETUP}/panel.js`,
+        find: '        if (payload && payload.carLists) {\n            data.carLists = asArray(payload.carLists);\n        }',
+        replace: '        data.carLists = asArray(payload && payload.carLists);',
+        check: parity('cars, configs, restrictions and car lists'),
+    },
+    {
+        what: 'a described race is asked for again',
+        file: `${SETUP}/panel.js`,
+        find: '        if (raceId && !panel.raceMetaById[raceId]) {',
+        replace: '        if (raceId) {',
+        check: parity('the dataset push fills the lists, the race list shows each race\'s facts'),
+    },
+    {
+        what: 'Confirm does not flush the pending save first',
+        file: `${SETUP}/panel.js`,
+        find: "        flushAutosave();\n        callInit('start_race_from_ui'",
+        replace: "        callInit('start_race_from_ui'",
+        check: parity('the staged grid: the note, the idle Confirm, and a built request with $$hashKey'),
+    },
+    {
+        what: 'the staged compare claims before both formats are heard',
+        file: `${SETUP}/panel.js`,
+        find: '        if (!panel.autosaveArmed || !panel.formats.isHeard()) {',
+        replace: '        if (!panel.autosaveArmed) {',
+        check: parity('the staged grid makes no claim before the formats are heard'),
+    },
+    {
+        what: 'a click inside a dropdown closes it',
+        file: `${SETUP}/panel.js`,
+        find: "            if (node.classList && node.classList.contains('bc-dd') && root.value && root.value.contains(node)) {",
+        replace: '            if (false) {',
+        check: parity('the settings menu: race options, a preference, a server switch and the layout reset'),
+    },
+    {
+        what: 'the heartbeat comes every two seconds',
+        file: `${SETUP}/panel.js`,
+        find: 'const HEARTBEAT_INTERVAL = 1000;',
+        replace: 'const HEARTBEAT_INTERVAL = 2000;',
+        check: parity('mount: the pulls a freshly added app sends, and the heartbeat'),
+    },
+    {
+        what: 'a pending Tournament edit is overwritten by a server change',
+        file: `${SETUP}/formats.js`,
+        find: '        if (sameData(buildFormat(form), base)) {\n            seedFormat(server);\n        }',
+        replace: '        seedFormat(server);',
+        check: parity('the Tournament section follows the server without eating a pending edit'),
+    },
+    {
+        what: 'a live setting rolls without comparing against the state acted on',
+        file: `${SETUP}/roster.js`,
+        find: '        if (now.car !== previous.car || now.randomTrim !== previous.randomTrim',
+        replace: '        if (true || now.car !== previous.car || now.randomTrim !== previous.randomTrim',
+        check: parity('the AI live settings re-roll the cars, a restore never does'),
+    },
+    {
+        what: 'a restore does not record its settings as acted on',
+        file: `${SETUP}/roster.js`,
+        find: '    function settleRestoredLineup() {\n        aiLive = aiLiveState();',
+        replace: '    function settleRestoredLineup() {',
+        check: parity('the AI live settings re-roll the cars, a restore never does'),
+    },
+    {
+        what: 'a shrink leaves the roll in flight alive',
+        file: `${SETUP}/roster.js`,
+        find: '            // add its entries onto the lineup just shortened.\n            rollToken += 1;',
+        replace: '            // add its entries onto the lineup just shortened.',
+        check: parity('the AI count applies on a pause, on blur and on Enter, never on an unreadable number'),
+    },
+    {
+        what: 'a roll answered after the untick is applied',
+        file: `${SETUP}/roster.js`,
+        find: '        if (!payload || payload.token !== rollToken || !form.aiEnabled) {',
+        replace: '        if (!payload || payload.token !== rollToken) {',
+        check: parity('AI: ticking fields a lineup, the replies fill it, the editor changes one driver'),
+    },
+    {
+        what: 'the count applies after a shorter pause',
+        file: `${SETUP}/roster.js`,
+        find: 'const ROSTER_COUNT_DELAY = 500;',
+        replace: 'const ROSTER_COUNT_DELAY = 400;',
+        check: parity('the AI count applies on a pause, on blur and on Enter, never on an unreadable number'),
+    },
+    {
+        what: 'an old limit answer is drawn',
+        file: `${SETUP}/aiLimit.js`,
+        find: '        if (!payload || payload.token !== token) {',
+        replace: '        if (!payload) {',
+        check: parity('the vehicle restrictions on the AI lineup are asked for and drawn'),
+    },
+    {
+        what: 'the limit question goes out without its pause',
+        file: `${SETUP}/aiLimit.js`,
+        find: 'const LIMIT_PREVIEW_DELAY = 250;',
+        replace: 'const LIMIT_PREVIEW_DELAY = 0;',
+        check: parity('the vehicle restrictions on the AI lineup are asked for and drawn'),
+    },
+    {
+        what: 'the lineup tripwire ignores an AI car of their own',
+        file: `${SETUP}/AiSection.vue`,
+        find: '    if (form.value.aiCar) {\n        return false;\n    }\n    const forced',
+        replace: '    const forced',
+        check: parity('the lineup that holds another car than Car (all) forces is named'),
+    },
+    {
+        what: 'a cleared number field stores an empty string',
+        file: `${SETUP}/NumberField.vue`,
+        find: '    if (isEmpty(view)) {\n        return null;\n    }',
+        replace: "    if (isEmpty(view)) {\n        return '';\n    }",
+        check: parity('a restore fills the form once, cleans what an old build left, and arms the autosave'),
+    },
+    {
+        what: 'a number outside min and max is taken',
+        file: `${SETUP}/NumberField.vue`,
+        find: '    const next = parsed !== undefined && isInBounds(parsed) ? parsed : undefined;',
+        replace: '    const next = parsed;',
+        check: parity('the AI count applies on a pause, on blur and on Enter, never on an unreadable number'),
+    },
+    {
+        what: 'the box is rewritten by the field\'s own model write',
+        file: `${SETUP}/NumberField.vue`,
+        find: '    if (value === modelValue || (modelValue !== modelValue && value !== value)) {\n        return;\n    }',
+        replace: '',
+        check: parity('start order, qualifying and the tournament lock'),
+    },
+    {
+        what: 'a model written from outside fires the field\'s change',
+        file: `${SETUP}/NumberField.vue`,
+        find: '    modelValue = value;\n    if (!isEmpty(value)',
+        replace: "    modelValue = value;\n    emit('change');\n    if (!isEmpty(value)",
+        check: parity('the AI live settings re-roll the cars, a restore never does'),
+    },
+    {
+        what: 'a number field without the typing guard',
+        file: `${SETUP}/NumberField.vue`,
+        find: '<input ref="input" v-typing-guard type="number"',
+        replace: '<input ref="input" type="number"',
+        check: assertEveryFieldGuarded,
+    },
+    {
+        what: 'the delete click reaches its row and loads it',
+        file: `${SETUP}/PresetsSection.vue`,
+        find: '@click.stop="deletePreset(name)"',
+        replace: '@click="deletePreset(name)"',
+        check: parity('presets: save, load, delete, and an unasked list'),
+    },
+    {
+        what: 'closing the preset list leaves a row armed',
+        file: `${SETUP}/PresetsSection.vue`,
+        find: "    if (open !== 'preset') {\n        armedName.value = '';\n    }",
+        replace: "    if (false) {\n        armedName.value = '';\n    }",
+        check: parity('presets: save, load, delete, and an unasked list'),
+    },
+    {
+        what: 'the password stays in the box after a submit',
+        file: `${SETUP}/LockScreen.vue`,
+        find: "    callInit('submit_setup_password', password.value);\n    password.value = '';",
+        replace: "    callInit('submit_setup_password', password.value);",
+        check: parity('the lock: a password box until the server unlocks the panel'),
+    },
+    {
+        what: 'the selected option is not marked',
+        file: `${SETUP}/SetupDropdown.vue`,
+        find: ':class="{ sel: option.v === selected }"',
+        replace: ':class="{ sel: false }"',
+        check: parity('the dataset push fills the lists, the race list shows each race\'s facts'),
+    },
+    {
+        what: 'a help text changes a word',
+        file: `${SETUP}/helpText.js`,
+        find: "race: 'The track this race runs on. Pick it first, everything below applies to it.',",
+        replace: "race: 'The track this race runs on. Pick it first, everything else applies to it.',",
+        check: assertTipsMatch,
+    },
+    {
+        what: 'the markup asks for a help key that does not exist',
+        file: `${SETUP}/BasicsSection.vue`,
+        find: "v-bc-tip=\"() => panel.tip('race')\"",
+        replace: "v-bc-tip=\"() => panel.tip('rase')\"",
+        check: assertTipKeysBothWays,
+    },
+    {
+        what: 'a declaration of the stylesheet changes',
+        file: `${SETUP}/SetupPanel.vue`,
+        find: '.bc-setup :deep(.bc-row > span) { flex: 0 0 min(42%, 185px); }',
+        replace: '.bc-setup :deep(.bc-row > span) { flex: 0 0 min(44%, 185px); }',
+        check: assertStylesheetVerbatim,
+    },
+    {
+        what: 'a rule loses :deep() and stops reaching the sections',
+        file: `${SETUP}/SetupPanel.vue`,
+        find: '.bc-setup :deep(.bc-warn) {',
+        replace: '.bc-setup .bc-warn {',
+        check: assertStylesheetVerbatim,
+    },
+];
+
+// Caught means caught by the check's own assertion. A mutant that no longer compiles or loads is a broken mutation,
+// not a caught one.
+function caughtForTheRightReason(mutation) {
+    return error => {
+        if (!(error instanceof assert.AssertionError)) {
+            throw new Error(`"${mutation.what}" failed for another reason: ${error && error.stack}`);
+        }
+        return true;
+    };
+}
+
+for (const mutation of MUTATIONS) {
+    test(`mutation caught: ${mutation.what}`, async t => {
+        t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+        await mutation.check({ timers: t.mock.timers, vfs: createVfs() });
+        const mutant = createVfs();
+        mutant.mutate(mutation.file, mutation.find, mutation.replace);
+        await assert.rejects(mutation.check({ timers: t.mock.timers, vfs: mutant }), caughtForTheRightReason(mutation));
+    });
+}

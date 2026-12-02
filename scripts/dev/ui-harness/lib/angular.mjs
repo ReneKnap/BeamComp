@@ -45,6 +45,10 @@ export async function mountAngularApp(folder, { world, timers } = {}) {
     const win = dom.window;
     win.setTimeout = (fn, ms, ...args) => globalThis.setTimeout(fn, ms, ...args);
     win.clearTimeout = id => globalThis.clearTimeout(id);
+    // The intervals too, so an Angular $interval (a panel's heartbeat) ticks on the same mock clock: jsdom's own
+    // interval re-arms from the end of a mock tick and fires once per advance, however long the advance is.
+    win.setInterval = (fn, ms, ...args) => globalThis.setInterval(fn, ms, ...args);
+    win.clearInterval = id => globalThis.clearInterval(id);
     win.bngApi = world.api;
     win.bngVue = { controls: world.store };
     win.__bcHarness = { template: angularOriginal(folder, 'app.html'), translate: world.translate, errors: [] };
