@@ -1,18 +1,17 @@
 // The refactor contract for the grid editor: every scenario produces the same panel, the same GE payloads, the
-// same focus and the same hover help in the Angular original and in the Vue port (grid.scenarios.mjs). Until the
-// port exists, the scenarios characterize the Angular original: it runs on both sides and must agree with itself.
+// same focus and the same hover help in the Angular original and in the Vue port (grid.scenarios.mjs).
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { installDom } from '../lib/dom.mjs';
-import { assertParity, enableClock, mountAngular, normaliseTranscript, SCENARIOS } from './grid.scenarios.mjs';
+import { assertParity, enableClock, normaliseTranscript, SCENARIOS } from './grid.scenarios.mjs';
 
 await installDom();
 
 for (const name of Object.keys(SCENARIOS)) {
     test(`grid parity: ${name}`, async t => {
         enableClock(t);
-        await assertParity(name, { timers: t.mock.timers, port: mountAngular });
+        await assertParity(name, { timers: t.mock.timers });
     });
 }
 
