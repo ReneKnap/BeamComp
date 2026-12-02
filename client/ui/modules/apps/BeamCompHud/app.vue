@@ -1,0 +1,18 @@
+<template>
+    <RaceHud />
+</template>
+
+<script setup>
+// The race HUD's entry: BeamNG mounts the app.vue beside app.json and never uses app.js / app.html while it is
+// here (lua/ge/extensions/ui/apps.lua, AppHost.vue). A shell by the pattern of ADR-0068: it only installs the
+// error boundary and writes the mount line, so nothing that throws inside the HUD takes the app down.
+import { useAppBoundary } from '../BeamCompShared/errors.js';
+import { report } from './report.js';
+import RaceHud from './RaceHud.vue';
+
+// The UI half of the build proof, the same string as BUILD_MARKER in GE's init.lua. Only the Vue HUD writes it,
+// so the mount line also proves the Angular HUD is not the one running.
+const UI_BUILD = '0.10.0-vuehud-r1/2026-12-02';
+
+useAppBoundary({ build: UI_BUILD, report });
+</script>
