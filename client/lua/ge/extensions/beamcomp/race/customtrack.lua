@@ -139,7 +139,7 @@ end
 
 -- The gates of a record in race order, each {gate, label}: the start, the gates, a sprint's finish. nil plus the
 -- reason when the record cannot be raced at all: no start, a gate that is not one, a circuit without a gate
--- besides the start, a sprint without a finish. Spacing is the editor's rule and lives in M.problems.
+-- besides the start, a sprint without a finish. Spacing is the editor's rule and lives in M.course_problems.
 function M.course(record)
     if type(record) ~= "table" then
         return nil, "The track is empty."
@@ -168,13 +168,11 @@ function M.course(record)
     return course
 end
 
--- Every reason the editor refuses to save `record` under `name`, as sentences; empty when it may be saved.
-function M.problems(record, name)
+-- Every reason the course of `record` cannot be saved (its laps, its gates, their spacing), as sentences; empty
+-- when it can. The name is judged apart (M.name_problem): the editor judges the name typed into its Save field,
+-- which is not the session's until it is saved.
+function M.course_problems(record)
     local problems = {}
-    local name_problem = M.name_problem(name)
-    if name_problem then
-        problems[#problems + 1] = name_problem
-    end
     if type(record) == "table" and record.kind == "circuit" then
         local laps = tonumber(record.laps)
         if not laps or laps ~= math.floor(laps) or laps < M.MIN_LAPS or laps > M.MAX_LAPS then
@@ -198,6 +196,16 @@ function M.problems(record, name)
             problems[#problems + 1] = where:sub(1, 1):upper() .. where:sub(2)
                 .. " Gates need at least 10 m between them."
         end
+    end
+    return problems
+end
+
+-- Every reason `record` cannot be saved under `name`: the name's first, then the course's.
+function M.problems(record, name)
+    local problems = M.course_problems(record)
+    local name_problem = M.name_problem(name)
+    if name_problem then
+        table.insert(problems, 1, name_problem)
     end
     return problems
 end

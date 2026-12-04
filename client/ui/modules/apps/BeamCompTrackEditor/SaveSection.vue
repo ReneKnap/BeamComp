@@ -1,12 +1,15 @@
 <template>
     <div v-if="state.active" class="bc-section">
         <div class="bc-section-title">Save</div>
-        <!-- What still stands between the session and a save, in GE's words. Save stays disabled while there is one. -->
+        <!-- What still stands between the course and a save, in GE's words. Save stays disabled while there is one. -->
         <div v-for="(problem, index) in state.problems" :key="index" class="bc-problem">{{ problem }}</div>
         <label class="bc-row" v-bc-tip="() => track.tip('saveName')">
             <span>Name</span>
-            <input v-model="form.saveName" v-typing-guard type="text" placeholder="no spaces" @keydown.enter="track.save()">
+            <input v-model="form.saveName" v-typing-guard type="text" placeholder="no spaces" @input="track.checkName()"
+                @keydown.enter="track.save()">
         </label>
+        <!-- GE's rule for the name in the field, under it, once GE has judged exactly this text. -->
+        <div v-if="track.nameProblem()" class="bc-problem bc-name-problem">{{ track.nameProblem() }}</div>
         <div class="bc-row bc-save-actions">
             <button class="bc-mini" :class="{ 'bc-armed': armedSave }" :disabled="!track.canSave()"
                 v-bc-tip="() => track.tip('save')" @click="track.save()">{{ track.saveLabel() }}</button>

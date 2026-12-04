@@ -12,8 +12,8 @@ import { loadUiModule, mountVueApp } from '../lib/vue.mjs';
 import { appFolderPath, REPO_DIR } from '../lib/vfs.mjs';
 import {
     assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertHookGuard, assertKeyLine, assertMountLine,
-    assertNewTrack, assertPlacing, assertSave, assertSavedList, assertSettings, assertToGrid, assertTypingGuard,
-    assertTypingGuardFallback, UI_BUILD,
+    assertNameVerdict, assertNewTrack, assertPlacing, assertSave, assertSavedList, assertSettings, assertToGrid,
+    assertTypingGuard, assertTypingGuardFallback, UI_BUILD,
 } from './track.checks.mjs';
 import { APP } from './track.fixtures.mjs';
 
@@ -76,6 +76,10 @@ test("the track's own settings apply as they change", async () => {
 
 test('save: refused with a problem, one click under a new name, twice over a stored one', async () => {
     await assertSave();
+});
+
+test('the Save field\'s name is judged by GE: an empty New, a typed name, a stale answer, a load', async () => {
+    await assertNameVerdict();
 });
 
 test('the grid editor opens on a saved track without unsaved changes', async () => {

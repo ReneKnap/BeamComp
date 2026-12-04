@@ -543,10 +543,18 @@ function M.to_record()
     return record
 end
 
--- The reasons this session cannot be saved under `name` (its own name when nil); empty when it can. Cheap enough
--- for every panel push: it never thins the driven line.
+-- The reasons this session cannot be saved under `name` (its own name when nil); empty when it can. The save itself
+-- asks this, with the name the panel sends.
 function M.problems(name)
     return customtrack.problems(course_record(), name or M.state.name)
+end
+
+-- The reasons the course cannot be saved, whatever its name: what every panel push carries. The name is judged
+-- where it is typed (init.lua M.track_check_name), because the Save field holds the name a save will use and the
+-- session's own name changes only when a save, New or a load sets it. Cheap enough for every push: it never thins
+-- the driven line.
+function M.course_problems()
+    return customtrack.course_problems(course_record())
 end
 
 -- The server stored the session under `name`. A change made while the save was on its way (a gate tuned, the line
@@ -588,7 +596,7 @@ function M.summary()
         knobs = gate and {along = gate.along, across = gate.across, height = gate.height, turn = gate.turn,
             width = gate.w} or nil,
         dirty = state.dirty,
-        problems = state.active and M.problems() or {},
+        problems = state.active and M.course_problems() or {},
     }
     return summary
 end

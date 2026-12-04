@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import { createVfs } from '../lib/vfs.mjs';
 import { installDom } from '../lib/dom.mjs';
 import {
-    assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertKeyLine, assertMountLine, assertSave,
-    assertSavedList, assertTypingGuard, assertTypingGuardFallback,
+    assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertKeyLine, assertMountLine, assertNameVerdict,
+    assertSave, assertSavedList, assertTypingGuard, assertTypingGuardFallback,
 } from './track.checks.mjs';
 
 await installDom();
@@ -64,6 +64,34 @@ const MUTATIONS = [
         find: 'tracks.value = asArray(payload && payload.tracks);',
         replace: 'tracks.value = (payload && payload.tracks) || [];',
         check: assertSavedList,
+    },
+    {
+        what: 'an answer for another text enables Save',
+        file: `${APP}/track.js`,
+        find: 'return verdict.name === form.saveName.trim() ? verdict : null;',
+        replace: 'return verdict.name === null ? null : verdict;',
+        check: assertNameVerdict,
+    },
+    {
+        what: 'typing a name asks GE nothing',
+        file: `${APP}/SaveSection.vue`,
+        find: ' @input="track.checkName()"',
+        replace: '',
+        check: assertNameVerdict,
+    },
+    {
+        what: 'a seeded name is not judged',
+        file: `${APP}/track.js`,
+        find: '            form.saveName = next.name || \'\';\n            checkName();\n',
+        replace: '            form.saveName = next.name || \'\';\n',
+        check: assertNameVerdict,
+    },
+    {
+        what: 'Save judges the session instead of the field (round 2)',
+        file: `${APP}/track.js`,
+        find: 'return state.value.active && state.value.problems.length === 0 && verdict !== null && !verdict.problem;',
+        replace: 'return state.value.active && state.value.problems.length === 0 && form.saveName.trim() !== \'\' && state.value.name !== \'\';',
+        check: assertNameVerdict,
     },
     {
         what: 'a save over a stored name goes on one click',

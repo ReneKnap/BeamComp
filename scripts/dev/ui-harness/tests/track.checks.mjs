@@ -92,6 +92,18 @@ async function openSession(app, state = trackState(), list = trackList()) {
     await app.emit('BeamCompTrackState', state);
 }
 
+// GE's answer to track_check_name, as init.lua M.track_check_name pushes it: the text it judged and the rule it
+// breaks, if any. The rule itself is Lua's (customtrack.name_problem); the panel only shows it.
+async function judge(app, name, problem = undefined) {
+    await app.emit('BeamCompTrackName', problem === undefined ? { name } : { name, problem });
+}
+
+// The rule named under the Save field, or ''.
+function problemUnderName(app) {
+    const line = app.query('.bc-name-problem');
+    return line ? textOf(line) : '';
+}
+
 // ----- The shell ----------------------------------------------------------------------------------------------------
 
 export async function assertMountLine({ vfs } = {}) {
@@ -299,6 +311,7 @@ export async function assertSettings({ vfs } = {}) {
 export async function assertSave({ vfs } = {}) {
     await withPanel({ vfs }, async ({ app, world }) => {
         await openSession(app, trackState({ problems: ['Set the start.'] }));
+        await judge(app, 'Loop');
         assert.ok(app.texts().includes('Set the start.'));
         assert.ok(button(app, 'Save').disabled, 'a problem blocks the save');
         await app.emit('BeamCompTrackState', trackState({ problems: {} }));
@@ -311,10 +324,12 @@ export async function assertSave({ vfs } = {}) {
         await app.emit('BeamCompTrackState', trackState({ name: 'Hill' }));
         assert.equal(saveName.value, 'Hill', 'a load reseeds it');
         await commit(app, saveName, 'Brand');
+        await judge(app, 'Brand');
         let mark = world.lua.length;
         await pressButton(app, 'Save');
         assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_save('Brand', '')"]);
         await commit(app, saveName, 'hill');
+        await judge(app, 'hill');
         mark = world.lua.length;
         await pressButton(app, 'Save');
         assert.deepEqual(sentSince(world, mark), [], 'a stored name asks first');
@@ -325,6 +340,48 @@ export async function assertSave({ vfs } = {}) {
         assert.ok(app.texts().includes('Not saved: the tracks file could not be written.'));
         await app.emit('BeamCompTrackState', trackState({ dirty: false, savedName: 'Loop', result: { op: 'save', name: 'Loop', ok: true } }));
         assert.ok(app.texts().includes("Saved as 'Loop'."));
+    });
+}
+
+// The name a save uses is the one in the Save field, and GE judges it (round 2: after New with an empty name the
+// session's empty name was judged instead, so "Give the track a name." stood whatever the owner typed). An answer
+// counts only for the very text the field holds; a seeded name (New, a load) is judged like a typed one.
+export async function assertNameVerdict({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await app.emit('BeamCompTrackList', trackList());
+        await app.emit('BeamCompTrackState', idleState());
+        let mark = world.lua.length;
+        await pressButton(app, 'New track');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_new('', 'circuit')"], 'New with an empty name');
+        // GE: the session under the empty name, driven: the start, four checkpoints, the line closed, no course problem.
+        mark = world.lua.length;
+        await app.emit('BeamCompTrackState', trackState({ name: '', recording: false, linePoints: 54, problems: [] }));
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_check_name('')"], 'the seeded empty name is judged');
+        await judge(app, '', 'Give the track a name.');
+        assert.ok(button(app, 'Save').disabled);
+        assert.equal(problemUnderName(app), 'Give the track a name.');
+        const field = rowField(app, 'Name');
+        mark = world.lua.length;
+        await commit(app, field, ' Hirochi1 ');
+        assert.ok(sentSince(world, mark).includes("beamcomp_init.track_check_name('Hirochi1')"), 'typing asks GE');
+        assert.ok(button(app, 'Save').disabled, 'nothing is enabled before GE answered for this text');
+        await judge(app, '', 'Give the track a name.');
+        assert.ok(button(app, 'Save').disabled, 'an answer for another text counts for nothing');
+        assert.equal(problemUnderName(app), '', 'and names no rule under this one');
+        await judge(app, 'Hirochi1');
+        assert.ok(!button(app, 'Save').disabled, 'a valid typed name enables Save at once');
+        mark = world.lua.length;
+        await pressButton(app, 'Save');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_save('Hirochi1', '')"]);
+        const rule = 'A track name has up to 32 letters, digits, hyphens and underscores, and no spaces.';
+        await commit(app, field, 'my track');
+        await judge(app, 'my track', rule);
+        assert.ok(button(app, 'Save').disabled);
+        assert.equal(problemUnderName(app), rule, 'an invalid name names the rule under the field');
+        mark = world.lua.length;
+        await app.emit('BeamCompTrackState', trackState({ name: 'Hill', savedName: 'Hill', dirty: false }));
+        assert.equal(field.value, 'Hill', 'a load sets the field');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_check_name('Hill')"], 'and has it judged');
     });
 }
 

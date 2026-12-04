@@ -6845,6 +6845,14 @@ function M.track_stop_recording()
     end
 end
 
+-- The panel's Save field: whether `name` is one a track can be saved under, judged by the one rule
+-- (customtrack.name_problem, the server's custom_tracks.valid_name), and answered to the panel with the name it
+-- judged, so a late answer for an older text never enables Save. The panel asks on every change of the field.
+function M.track_check_name(name)
+    local text = type(name) == "string" and name or ""
+    guihooks.trigger("BeamCompTrackName", {name = text, problem = M.customtrack.name_problem(text)})
+end
+
 -- Save the session under `name`. `overwrite` "1" replaces a stored track of that name (the panel asked first).
 function M.track_save(name, overwrite)
     if not M.tracks.can_edit() then

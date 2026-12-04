@@ -46,6 +46,8 @@ provide(TYPING_GUARD_KEY, typingGuard.directive);
 const hooks = useHooks(report);
 hooks.on('BeamCompTrackState', track.onState);
 hooks.on('BeamCompTrackList', track.onList);
+// GE's verdict on the name in the Save field (init.lua M.track_check_name).
+hooks.on('BeamCompTrackName', track.onNameVerdict);
 // The keys of the three placement actions, for the line under the buttons.
 hooks.on('InputBindingsChanged', track.onBindings);
 

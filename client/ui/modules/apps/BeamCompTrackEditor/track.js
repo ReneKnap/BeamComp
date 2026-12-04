@@ -3,8 +3,12 @@
 //
 // GE owns the session (race/trackeditor.lua through init.lua's M.tracks); this panel is render and input only. It
 // shows BeamCompTrackState (the authoritative session, replaced whole by every push), BeamCompTrackList (the map's
-// saved tracks, names and facts) and the keyboard keys of the three placement actions (InputBindingsChanged), and
-// calls beamcomp_init back for every action.
+// saved tracks, names and facts), BeamCompTrackName (GE's verdict on the name in the Save field) and the keyboard
+// keys of the three placement actions (InputBindingsChanged), and calls beamcomp_init back for every action.
+//
+// The name a save uses is the one in the Save field, and only GE judges it (customtrack.name_problem, the rule the
+// server's valid_name mirrors): the panel asks on every change of the field and trusts an answer only for the very
+// text it shows, so no copy of the rule lives here.
 import { reactive, ref, shallowRef } from 'vue';
 import { callInit, callInitNumber, engineLua, luaQuote } from '../BeamCompShared/ge.js';
 import { asArray } from '../BeamCompShared/lists.js';
@@ -49,6 +53,8 @@ export function createTrackEditor() {
     const listKnown = ref(false);
     const keyLabels = shallowRef({ start: '', checkpoint: '', finish: '' });
     const form = reactive({ newName: '', newKind: 'circuit', saveName: '' });
+    // GE's last verdict on a Save field text: {name, problem}. It counts only while `name` is what the field holds.
+    const nameVerdict = shallowRef({ name: null, problem: null });
     // Two-step actions, each a name or a flag that a second click confirms. None of them lives in `form` or comes
     // from GE, so no push can arm a row by itself.
     const armedLoad = ref('');
@@ -75,9 +81,10 @@ export function createTrackEditor() {
         const previous = state.value;
         state.value = next;
         // The name to save under is seeded where GE decides the session's name (New, a load, a save) and is the
-        // admin's in between: a push that keeps the name keeps what he typed.
+        // admin's in between: a push that keeps the name keeps what he typed. A seeded name is judged like a typed one.
         if (next.active && (!previous.active || next.name !== previous.name)) {
             form.saveName = next.name || '';
+            checkName();
         }
         if (!next.active) {
             armedSave.value = '';
@@ -100,6 +107,12 @@ export function createTrackEditor() {
 
     function onBindings(payload) {
         keyLabels.value = keyboardKeys(payload);
+    }
+
+    function onNameVerdict(payload) {
+        const name = payload && typeof payload.name === 'string' ? payload.name : null;
+        const problem = payload && typeof payload.problem === 'string' && payload.problem !== '' ? payload.problem : null;
+        nameVerdict.value = { name, problem };
     }
 
     // ---- the track -----------------------------------------------------------------------------------------------
@@ -208,8 +221,28 @@ export function createTrackEditor() {
 
     // ---- saving --------------------------------------------------------------------------------------------------
 
+    // Ask GE to judge the Save field's text (UI -> GE -> BeamCompTrackName). Called on every input in the field and
+    // whenever a push seeds it.
+    function checkName() {
+        callInit('track_check_name', form.saveName.trim());
+    }
+
+    // GE's verdict on the text the field holds now, or null while its answer is still on the way.
+    function currentVerdict() {
+        const verdict = nameVerdict.value;
+        return verdict.name === form.saveName.trim() ? verdict : null;
+    }
+
+    // Why the name in the Save field cannot be used, in GE's words; '' when it can or the answer is still out.
+    function nameProblem() {
+        const verdict = currentVerdict();
+        return verdict && verdict.problem ? verdict.problem : '';
+    }
+
+    // The course has nothing GE refuses, and GE judged the field's own text a name a track can be saved under.
     function canSave() {
-        return state.value.active && state.value.problems.length === 0 && form.saveName.trim() !== '';
+        const verdict = currentVerdict();
+        return state.value.active && state.value.problems.length === 0 && verdict !== null && !verdict.problem;
     }
 
     // Save; a name that is already stored asks twice (ADR-0069, the grid list's arm-then-confirm).
@@ -264,8 +297,8 @@ export function createTrackEditor() {
 
     return {
         state, tracks, listKnown, keyLabels, form, armedLoad, armedDelete, armedSave, armedClose, armedNew,
-        onState, onList, onBindings, newTrack, startOver, loadTrack, deleteTrack, setMeta, place, setWidth,
-        stopRecording, openKeys, selectGate, stepGate, setKnob, stepKnob, deleteGate, insertGate, canSave, save,
-        saveLabel, canGoToGrid, toGrid, close, requestData, tip,
+        onState, onList, onBindings, onNameVerdict, newTrack, startOver, loadTrack, deleteTrack, setMeta, place,
+        setWidth, stopRecording, openKeys, selectGate, stepGate, setKnob, stepKnob, deleteGate, insertGate,
+        checkName, nameProblem, canSave, save, saveLabel, canGoToGrid, toGrid, close, requestData, tip,
     };
 }
