@@ -16,6 +16,21 @@
                 @add="add(row)"
                 @remove="control => remove(row, control)"
             />
+            <!-- The track editor's keys (ADR-0069), for a race admin only and once the engine knows the actions. -->
+            <template v-if="trackRows && trackRows.length">
+                <div class="bc-ctl-group">Track editor</div>
+                <AssistRow
+                    v-for="row in trackRows"
+                    :key="row.action"
+                    :row="row"
+                    :binding="bindingComponent"
+                    :can-bind="canBind"
+                    :can-edit="canEdit"
+                    @edit="control => edit(row, control)"
+                    @add="add(row)"
+                    @remove="control => remove(row, control)"
+                />
+            </template>
             <!-- While a capture runs the player's controls are dead, so this line is the only thing on screen
                  telling him what to do and how to get out. It replaces the footer rather than joining it. -->
             <div v-if="prompt" class="bc-ctl-prompt">{{ prompt }}</div>
@@ -51,7 +66,7 @@ import { $translate } from '@/services';
 import { callInitIfLoaded, engineLua } from '../BeamCompShared/ge.js';
 import { useHooks } from '../BeamCompShared/hooks.js';
 import { componentProblem, noteReporter } from '../BeamCompShared/errors.js';
-import { BINDING_PROPS, buildRows, duplicateNote, pairText } from './bindings.js';
+import { BINDING_PROPS, buildRows, buildTrackRows, duplicateNote, pairText } from './bindings.js';
 import { controlsStore, useKeyCapture } from './capture.js';
 import AssistRow from './AssistRow.vue';
 import TitleBar from './TitleBar.vue';
@@ -105,6 +120,8 @@ const canEdit = ref(false);
 // Deliberately null, not two empty rows: an early '[N/A]' would tell a correctly bound player that he has no
 // key bound, and a wrong 'you have none' is exactly as bad as a wrong key.
 const rows = ref(null);
+// The track editor rows: null until GE said this player is a race admin (trackKeys on BeamCompControlsRoute).
+const trackRows = ref(null);
 const prompt = ref(null);
 const status = ref(null);
 
@@ -112,6 +129,7 @@ let settingsRoute = null;     // the options route GE resolved, or null while un
 let isProbeLineWritten = false;
 let isDuplicateNoted = false; // the duplicate line is written once per mount
 let payload = null;           // the last InputBindingsChanged, kept for a write's template and conflicts
+let showsTrackKeys = false;   // GE's trackKeys: this player is a race admin, so the track editor keys are his too
 let routeAnswerWait = null;
 
 function refreshBindings() {
@@ -147,14 +165,25 @@ hooks.on('BeamCompControlsRoute', data => {
     if (typeof route === 'string' && route !== '') {
         settingsRoute = route;
     }
+    if (data && data.trackKeys === true && !showsTrackKeys) {
+        showsTrackKeys = true;
+        refreshTrackRows();
+    }
     writeProbeLine('');
 });
 
 hooks.on('InputBindingsChanged', data => {
     payload = data || null;
     rows.value = buildRows(data);
-    noteDuplicates(rows.value);
+    refreshTrackRows();
+    noteDuplicates([...rows.value, ...(trackRows.value || [])]);
 });
+
+function refreshTrackRows() {
+    if (showsTrackKeys && payload) {
+        trackRows.value = buildTrackRows(payload);
+    }
+}
 
 hooks.on('RawInputChanged', capture.cancelOnRightClick);
 
@@ -264,6 +293,9 @@ onBeforeUnmount(() => {
   background: rgba(20, 22, 26, 0.92); border-radius: 4px; overflow: hidden; }
 .bc-ctl-body { flex: 1 1 auto; overflow-y: auto; padding: 6px 8px; }
 .bc-ctl-wait { color: #9aa3ad; font-size: 12px; }
+/* The heading over the track editor's keys. */
+.bc-ctl-group { margin-top: 8px; padding-top: 4px; border-top: 1px solid rgba(255,255,255,0.12);
+  font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #8fd3ff; }
 /* Wraps because the row carries a button beside the hint and the window may be dragged down to its minimum;
    without it the button would be cut off with nothing to show for it. */
 .bc-ctl-hint { color: #9aa3ad; font-size: 11px; margin-top: 8px;

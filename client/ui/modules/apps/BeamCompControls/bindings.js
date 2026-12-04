@@ -17,6 +17,16 @@ export const ASSISTS = [
     { label: 'Recover', does: 'Back to the last checkpoint.', action: 'recover_vehicle_alt' },
 ];
 
+// The track editor's three placement keys (ADR-0069): BeamMP keybinds GE registers through MPKeybindsGE (init.lua
+// M.tracks.KEYS) and the track editor names under its buttons (BeamCompTrackEditor/keys.js TRACK_ACTIONS); the
+// harness compares the three copies. Shown only to a race admin (GE's trackKeys) and only for an action the engine
+// knows, so a game without BeamMP's keybinds shows no row it could not bind.
+export const TRACK_KEYS = [
+    { label: 'Track start', does: 'Sets the start at your car.', action: 'beamcompTrackStart' },
+    { label: 'Track checkpoint', does: 'Sets a checkpoint at your car.', action: 'beamcompTrackCheckpoint' },
+    { label: 'Track finish', does: 'Sets the finish at your car.', action: 'beamcompTrackFinish' },
+];
+
 // The props the chips hand the game's BngBinding. The window probes the component for exactly these before it
 // draws with it, and the harness's touchpoint check makes sure the installed game still declares them.
 export const BINDING_PROPS = ['device', 'deviceKey', 'showUnassigned'];
@@ -85,6 +95,15 @@ function chipsFor(devices, action) {
 export function buildRows(data) {
     const devices = devicesOf(data);
     return ASSISTS.map(assist => ({ ...assist, controls: chipsFor(devices, assist.action) }));
+}
+
+// The track editor rows: every TRACK_KEYS action the payload's `actions` lists (core/input/bindings.lua notifyUI
+// sends every active action, keyed by name), with its chips.
+export function buildTrackRows(data) {
+    const devices = devicesOf(data);
+    const known = (data && data.actions) || {};
+    return TRACK_KEYS.filter(entry => Object.prototype.hasOwnProperty.call(known, entry.action))
+        .map(entry => ({ ...entry, controls: chipsFor(devices, entry.action) }));
 }
 
 // The tripwire for duplicates: every chip that stands for more than one stored entry, verbatim. Null when there
