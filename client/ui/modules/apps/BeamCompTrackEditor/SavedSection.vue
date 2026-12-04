@@ -9,10 +9,11 @@
                 <div v-if="entry.detail" class="bc-track-facts">{{ entry.detail }}</div>
             </div>
             <span v-if="armedLoad === entry.name" class="bc-track-replace">replace?</span>
-            <!-- .stop: the row's own click would open the very track being deleted. -->
+            <!-- .stop: the row's own click would open the very track being deleted. Armed, it says that the track's
+                 saved grids go with it. -->
             <button type="button" class="bc-track-del" :class="{ armed: armedDelete === entry.name }"
                 v-bc-tip="() => track.tip('trackDelete')"
-                @click.stop="track.deleteTrack(entry.name)">{{ armedDelete === entry.name ? 'sure?' : '×' }}</button>
+                @click.stop="track.deleteTrack(entry.name)">{{ armedDelete === entry.name ? 'delete with grids?' : '×' }}</button>
         </div>
         <div v-if="resultText()" class="bc-result" :class="{ bad: !state.result.ok }">{{ resultText() }}</div>
     </div>

@@ -366,7 +366,7 @@ export async function assertSavedList({ vfs } = {}) {
         mark = world.lua.length;
         await press(app, app.queryAll('.bc-track-del')[1]);
         assert.deepEqual(sentSince(world, mark), [], 'a delete asks first');
-        assert.equal(textOf(app.queryAll('.bc-track-del')[1]), 'sure?');
+        assert.equal(textOf(app.queryAll('.bc-track-del')[1]), 'delete with grids?', 'and says the grids go too');
         await app.emit('BeamCompTrackList', trackList(['Hill']));
         await app.emit('BeamCompTrackList', trackList(['Hill', 'Loop']));
         assert.equal(textOf(app.queryAll('.bc-track-del')[1]), '×', 'a row that left the list is no longer armed');
