@@ -389,6 +389,7 @@ M.state = {
     grid_active_name = nil,   -- the saved name of the grid currently being edited (set on save/load, nil for a fresh unsaved grid); reflected to the panel so a reopen restores the overwrite/assign target
     grid_editor_open = false,  -- the grid editor app is meant to be on the layout: set where it is shown (/gridui, Edit..., the track editor's jump), cleared by its Close and a race start. Read by the track editor, which never stands beside it (ADR-0069), and by the custom track list's refresh of its race list. False after a GE Lua reload (ADR-0052): the next open sets it again
     track_editor_open = false,  -- the track editor app is meant to be on the layout (ADR-0069): set by M.tracks.open, cleared by its Close, a race start, the jump into the grid editor and leaving the level. False after a GE Lua reload, which also ends the edit session (race/trackeditor.lua is rebuilt), so the two cannot disagree for long
+    setup_aside = nil,        -- "grid" or "track": the race-setup panel was open and stepped aside for that editor (setup.step_aside), and comes back when the editor's way out says so (setup.editor_left). nil when the panel is not waiting for any editor. Lost on a GE Lua reload, which also sweeps every BeamComp app off the layouts, so nothing is left for it to bring back
     grid_load_anchor = nil,   -- the race to re-anchor a saved grid onto when loading it (the panel's selected race); grid params are relative to a start line, so a grid can be edited against any race
     grid_edit_prop_names = nil,  -- names of the static-scenery prefabs spawned as a positioning reference during a grid edit (lobby only; cleared with the session). Distinct lifecycle from the race's prop_names
     grid_edit_checkpoints = nil,  -- the active direction's checkpoints in traversal order, CP0 first ({index, pos, normal, radius} each), drawn immediate-mode during a grid edit -- CP0 red, CP1 yellow, the rest grey -- so the grid can be placed against the start line and the route seen from the free camera
@@ -767,6 +768,11 @@ local function handle_race_start(payload)
         props.clear(M.state.grid_edit_prop_names or {})
         M.state.grid_edit_prop_names = nil
         M.state.grid_edit_checkpoints = nil
+        M.uilayout.remove("beamCompGridEditor")
+        M.state.grid_editor_open = false
+    elseif M.state.grid_editor_open then
+        -- An open panel without a session goes too: the race-setup panel it stood in for comes back through the
+        -- race exit below, and the two never stand in the corner together.
         M.uilayout.remove("beamCompGridEditor")
         M.state.grid_editor_open = false
     end
@@ -4638,6 +4644,63 @@ function M.close_setup()
     setup.clear()
 end
 
+-- ===== the race-setup panel steps aside for an editor =============================================
+-- The grid editor and the track editor stand in the panel's corner (A UI app's frame catches the mouse), so
+-- while one of them is open the panel is off the screen, and it comes back when the editor is left, if it was
+-- open before (owner, 2026-12-04). Each editor's ways out are one table: the grid editor's EXITS in
+-- race/gridcam.lua, the track editor's M.tracks.EXITS below. A way out names itself, the table says what the
+-- panel does, so a new way out cannot forget the panel. The way back is the /raceui path, never around it:
+-- M.open_race_setup asks the server, whose setupOpen comes through the admin check with fresh lists, and the
+-- panel restores its form from the session blob as on every open.
+
+-- What an editor's way out does with a panel that stepped aside for it.
+setup.PANEL_BACK = "back"       -- it comes back
+setup.PANEL_STAY = "stay"       -- it stays aside: the editor's own app is still on screen
+setup.PANEL_FORGET = "forget"   -- it stays closed (the session is over)
+-- Any other value is the editor that takes it over ("grid" or "track"): it stays aside until THAT one is left.
+
+-- An editor opens. A panel on screen steps aside for it; a panel already aside for the other editor is handed on.
+function setup.step_aside(editor)
+    local aside = M.state.setup_aside
+    if aside then
+        if aside ~= editor then
+            M.state.setup_aside = editor
+            log("I", "beamcomp.ui", "race-setup panel stays aside: the " .. editor .. " editor takes over from the "
+                .. aside .. " editor")
+        end
+        return
+    end
+    if not M.state.setup_open then
+        return
+    end
+    M.close_setup()
+    M.state.setup_aside = editor
+    log("I", "beamcomp.ui", "race-setup panel steps aside for the " .. editor .. " editor")
+end
+
+-- `editor` was left by its way out `exit`, whose row says `decision`. Acts only on a panel that stepped aside for
+-- this very editor.
+function setup.editor_left(decision, editor, exit)
+    if M.state.setup_aside ~= editor or decision == setup.PANEL_STAY then
+        return
+    end
+    if decision ~= setup.PANEL_BACK and decision ~= setup.PANEL_FORGET then
+        M.state.setup_aside = decision
+        log("I", "beamcomp.ui", "race-setup panel stays aside: the " .. editor .. " editor hands it to the "
+            .. tostring(decision) .. " editor (" .. tostring(exit) .. ")")
+        return
+    end
+    M.state.setup_aside = nil
+    if decision == setup.PANEL_FORGET then
+        log("I", "beamcomp.ui", "race-setup panel stays closed: the " .. editor .. " editor was left ("
+            .. tostring(exit) .. ")")
+        return
+    end
+    log("I", "beamcomp.ui", "race-setup panel comes back: the " .. editor .. " editor was left (" .. tostring(exit)
+        .. "), asking the server to open it")
+    M.open_race_setup()
+end
+
 -- Surface grid-editor feedback both as a toast (visible while in-game) and in the log (visible in the
 -- console where the command was typed). `kind` is a toastr type ("info"/"warning").
 local function editor_feedback(msg, kind)
@@ -5085,6 +5148,8 @@ local function handle_setup_open(payload)
     setup.push_lock()
     -- Remember this (server-authorized) open, so a UI reload that drops the app can be recovered once.
     setup.arm()
+    -- The panel is on screen again, whoever asked: it no longer waits for an editor to be left.
+    M.state.setup_aside = nil
     -- Auto-minimize the final standings card so the opening panel has a clear view. Only visible in the
     -- finished phase (the snapshot gates it), so this is inert otherwise; manual restore via
     -- M.toggle_results_min and the per-race reset (driving-phase start) stay the counter-force.
@@ -5885,6 +5950,7 @@ local function handle_grid_setup_open(_payload)
     if not M.tracks.yield_to_grid_editor() then
         return
     end
+    setup.step_aside("grid")
     M.state.grid_seed_race = nil
     -- Only the setup panel's Edit... carries a direction, so a /gridui typed directly carries none.
     M.state.grid_seed_direction = nil
@@ -5915,6 +5981,7 @@ function M.open_grid_editor_with_race(race, direction)
     if not M.tracks.yield_to_grid_editor() then
         return
     end
+    setup.step_aside("grid")
     M.state.grid_seed_race = (type(race) == "string" and race ~= "") and race or nil
     setup.carry_direction(M.state.grid_seed_race, direction)
     push_grid_data()
@@ -6107,13 +6174,15 @@ end
 -- A grid you want to keep across a close must be Saved first: there is no reopen-restore. (The old
 -- "keep the session alive on close" behaviour was reversed 2026-07-23, folding the standalone Clear
 -- button's teardown into Close/New/Load.)
-function M.close_grid_editor()
+function M.close_grid_editor(exit)
     M.state.grid_seed_race = nil
     M.state.grid_seed_direction = nil
     -- Reuse the full teardown primitive (session + name + props + checkpoint + reflect); no duplication.
     M.clear_grid_editor()
-    -- The end of the visit: the camera goes back to where it was before the first jump (ADR-0063).
-    M.gridcam.leave("close")
+    -- The end of the visit: the camera goes back to where it was before the first jump (ADR-0063), and the
+    -- exit's row decides about a race-setup panel that stepped aside. The panel's Close passes nothing ("close");
+    -- the track editor opening over the grid editor passes "to_track".
+    M.gridcam.leave(exit or "close")
     M.uilayout.remove("beamCompGridEditor")
     M.state.grid_editor_open = false
 end
@@ -6159,6 +6228,17 @@ M.tracks.KEYS = {
         desc = "Track editor: puts a checkpoint at your car."},
     {action = "beamcompTrackFinish", what = "finish", title = "BeamComp track: set finish",
         desc = "Track editor: puts the finish at your car."},
+}
+
+-- Every way out of the track editor, and what each does with a race-setup panel that stepped aside for it
+-- (setup.step_aside). The whole answer in one place, like the grid editor's EXITS (race/gridcam.lua): a call site
+-- only names itself through M.tracks.leave, and an exit missing here logs an error and leaves the panel closed.
+M.tracks.EXITS = {
+    close = setup.PANEL_BACK,        -- the editor's Close
+    -- A race start leaves an open race-setup panel standing, so a panel that stepped aside comes back for it.
+    race = setup.PANEL_BACK,
+    to_grid = "grid",                -- Build grid… and a grid editor opened over a clean session: it takes over
+    level = setup.PANEL_FORGET,      -- leaving the level ends the session
 }
 
 M.tracks.list_waiters = {}   -- {fn, deadline}: answers waiting for the list of the map's tracks
@@ -6401,8 +6481,9 @@ function M.tracks.open(race_id)
         return
     end
     if M.state.grid_editor_open or grideditor.state.active then
-        M.close_grid_editor()
+        M.close_grid_editor("to_track")
     end
+    setup.step_aside("track")
     M.state.track_editor_open = true
     M.uilayout.ensure_visible("beamCompTrackEditor")
     M.tracks.request_list("trackui")
@@ -6426,12 +6507,20 @@ function M.tracks.open(race_id)
     M.tracks.push_state()
 end
 
--- Take the editor off the screen and end its session.
-function M.tracks.close()
+-- The ONE way out of the editor: its session ends, its app goes, and M.tracks.EXITS says what a race-setup panel
+-- that stepped aside for it does.
+function M.tracks.leave(exit)
     M.trackeditor.clear()
     M.state.track_editor_open = false
     M.uilayout.remove("beamCompTrackEditor")
     M.tracks.push_state()
+    local decision = M.tracks.EXITS[exit]
+    if not decision then
+        log("E", M.tracks.LOG_TAG, "track editor: unknown exit '" .. tostring(exit)
+            .. "', a race-setup panel that stepped aside stays closed")
+        decision = setup.PANEL_FORGET
+    end
+    setup.editor_left(decision, "track", exit)
 end
 
 -- A race starts: the editor goes, and with it unsaved changes, which the player is told.
@@ -6440,7 +6529,7 @@ function M.tracks.close_for_race()
         return
     end
     local unsaved = M.trackeditor.state.active and M.trackeditor.state.dirty
-    M.tracks.close()
+    M.tracks.leave("race")
     if unsaved then
         notice.say("A race started, so the track editor closed. Its unsaved changes are lost.", "warning")
     end
@@ -6457,7 +6546,7 @@ function M.tracks.yield_to_grid_editor()
         log("I", M.tracks.LOG_TAG, "grid editor not opened: the track editor has unsaved changes")
         return false
     end
-    M.tracks.close()
+    M.tracks.leave("to_grid")
     return true
 end
 
@@ -6714,8 +6803,7 @@ end
 
 -- Leaving the level: the session, the editor and every record fetched for the old map go.
 function M.tracks.leave_level()
-    M.trackeditor.clear()
-    M.state.track_editor_open = false
+    M.tracks.leave("level")
     M.customtrack.forget()
     M.tracks.fetching = {}
     M.tracks.list_waiters = {}
@@ -6739,7 +6827,7 @@ end
 
 function M.close_track_editor()
     log("I", M.tracks.LOG_TAG, "track editor closed")
-    M.tracks.close()
+    M.tracks.leave("close")
 end
 
 function M.track_new(name, kind)
@@ -6897,7 +6985,7 @@ function M.track_to_grid()
     end
     local race_id = M.customtrack.id(editor.map, editor.saved_name)
     log("I", M.tracks.LOG_TAG, "track editor hands '" .. race_id .. "' to the grid editor")
-    M.tracks.close()
+    M.tracks.leave("to_grid")
     M.open_grid_editor_with_race(race_id, "forward")
 end
 
@@ -8280,6 +8368,11 @@ function M.onExtensionLoaded()
     -- which rebuilt the modules they live in.
     M.trackeditor.ground = function(x, y, z)
         return placement.ground_z(x, y, z, 3)
+    end
+    -- The grid editor's ways out live in race/gridcam.lua EXITS; each row also says what a race-setup panel that
+    -- stepped aside for the grid editor does, and this is how gridcam tells it.
+    M.gridcam.panel_seam = function(decision, exit)
+        setup.editor_left(decision, "grid", exit)
     end
     local keys_ok, keys_err = pcall(M.tracks.register_keys)
     if not keys_ok then
