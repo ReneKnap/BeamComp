@@ -555,7 +555,7 @@ end
 
 -- The apps a reset covers, listed exactly ONCE. Both doors (the setup panel's gear, the controls
 -- window's gear) call one GE function which calls this, so neither door can widen or narrow the set.
-local RESET_APPS = {"beamCompSetup", "beamCompGridEditor", "beamCompHud", "beamCompControls"}
+local RESET_APPS = {"beamCompSetup", "beamCompGridEditor", "beamCompHud", "beamCompControls", "beamCompTrackEditor"}
 
 -- Put every instance of ONE app in ONE layout back to the geometry its app.json describes. Size and
 -- position together -- the placement is replaced wholesale, which is what "default" means to the player
