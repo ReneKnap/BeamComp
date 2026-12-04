@@ -553,9 +553,10 @@ end
 -- entry in the CURRENT layout, "custom" included. See the header for why that is a player action and
 -- not a wider automatic repair.
 
--- The apps a reset covers, listed exactly ONCE. Both doors (the setup panel's gear, the controls
--- window's gear) call one GE function which calls this, so neither door can widen or narrow the set.
-local RESET_APPS = {"beamCompSetup", "beamCompGridEditor", "beamCompHud", "beamCompControls", "beamCompTrackEditor"}
+-- Every BeamComp app, listed exactly ONCE: the apps a reset covers and the apps the session sweep takes off the
+-- layouts (M.sweep). Both reset doors (the setup panel's gear, the controls window's gear) call one GE function which
+-- calls this, so neither door can widen or narrow the set, and an app added later is swept without a second list.
+local BEAMCOMP_APPS = {"beamCompSetup", "beamCompGridEditor", "beamCompHud", "beamCompControls", "beamCompTrackEditor"}
 
 -- Put every instance of ONE app in ONE layout back to the geometry its app.json describes. Size and
 -- position together -- the placement is replaced wholesale, which is what "default" means to the player
@@ -758,6 +759,52 @@ local function do_remove(app_name)
     return #cleaned == #carrying
 end
 
+-- Take every BeamComp app out of every layout on disk, in one pass and one log line naming what went and from
+-- where. The session boundary (round 2 of the track editor, 2026-12-04): at a join BeamMP activates the mod again,
+-- and the UI reloads every app that is still MOUNTED from a layout over its unfinished first load, which ends in
+-- the game's red compile box (`missing in moduleCache`). An app of ours is only of use inside a session, so none
+-- stays on a layout past it, a manual copy included. Each app goes through the remove path's own rules: the
+-- HUD-apps UI's window defers it like any remove (M.step replays it), and a call that gets through clears the app's
+-- pending intent. Returns whether every app is off every layout now.
+local function do_sweep(reason)
+    local api = layout_api()
+    if not api then
+        log("W", LOG_TAG, "cannot sweep the BeamComp apps (" .. reason .. "): ui_appLayouts unavailable")
+        return false
+    end
+    local blocked = layout_ui_blocked_by(api)
+    if blocked then
+        for _, app_name in ipairs(BEAMCOMP_APPS) do
+            defer(app_name, "remove", blocked)
+        end
+        log("I", LOG_TAG, "sweep of the BeamComp apps deferred (" .. reason .. "): " .. blocked)
+        return false
+    end
+    local removed, refused = {}, {}
+    for _, app_name in ipairs(BEAMCOMP_APPS) do
+        clear_deferred(app_name)
+        for _, layout in ipairs(layouts_carrying(api, app_name)) do
+            local where = app_name .. " from " .. tostring(layout.filename)
+            if remove_from_layout(api, layout, app_name) then
+                removed[#removed + 1] = where
+            else
+                refused[#refused + 1] = where
+            end
+        end
+    end
+    if #removed > 0 then
+        notify_layouts_changed()
+    end
+    local line = "BeamComp apps swept off every layout (" .. reason .. "): "
+        .. (#removed > 0 and ("removed " .. table.concat(removed, ", ")) or "none was on a layout")
+    if #refused > 0 then
+        log("W", LOG_TAG, line .. "; removeApp refused " .. table.concat(refused, ", "))
+        return false
+    end
+    log("I", LOG_TAG, line)
+    return true
+end
+
 -- ===== deferred replay (see the header) ==================================================
 
 local function replay_one(app_name, action)
@@ -882,8 +929,19 @@ end
 -- layout only. Returns do_reset_layout's result table; a throw becomes "failed" rather than
 -- "unavailable", because by then the layout system had answered and it is the write that did not
 -- happen.
+-- Every BeamComp app off every layout, at the session's edges (init.lua: extension load, leaving the level,
+-- extension unload). `reason` names the edge in the log line.
+function M.sweep(reason)
+    local ok, swept = pcall(do_sweep, tostring(reason))
+    if not ok then
+        log("W", LOG_TAG, "sweep(" .. tostring(reason) .. ") failed: " .. tostring(swept))
+        return false
+    end
+    return swept == true
+end
+
 function M.reset_to_defaults()
-    local ok, result = pcall(do_reset_layout, RESET_APPS)
+    local ok, result = pcall(do_reset_layout, BEAMCOMP_APPS)
     if not ok then
         log("W", LOG_TAG, "reset_to_defaults() failed: " .. tostring(result))
         return {status = "failed"}

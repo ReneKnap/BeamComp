@@ -161,10 +161,10 @@ test('app.json: the directive uilayout derives the folder from, the plugin versi
     assert.equal(json.css.left, '50px');
 });
 
-test('Reset UI layout puts the track editor back too', () => {
+test('Reset UI layout and the session sweep cover the track editor too', () => {
     const uilayout = fs.readFileSync(path.join(CLIENT_LUA, 'race/uilayout.lua'), 'utf8');
-    const resetApps = uilayout.match(/^local RESET_APPS = \{([^}]*)\}/m)[1];
-    assert.ok(resetApps.includes('"beamCompTrackEditor"'));
+    const apps = uilayout.match(/^local BEAMCOMP_APPS = \{([^}]*)\}/m)[1];
+    assert.ok(apps.includes('"beamCompTrackEditor"'), 'reset and swept with the others');
     const initLua = fs.readFileSync(path.join(CLIENT_LUA, 'init.lua'), 'utf8');
     assert.ok(initLua.includes('M.uilayout.ensure_visible("beamCompTrackEditor")'), 'GE shows the app by its directive');
 });

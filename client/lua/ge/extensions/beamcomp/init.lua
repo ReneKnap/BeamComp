@@ -8374,6 +8374,10 @@ function M.onExtensionLoaded()
     M.gridcam.panel_seam = function(decision, exit)
         setup.editor_left(decision, "grid", exit)
     end
+    -- Nothing of ours belongs on a layout at a join: an app left there by a game quit or a crash is compiled and
+    -- mounted by the UI at the next join, over BeamMP's reactivation of the mod, which shows the game's red
+    -- compile box. Leaving the session sweeps them too (onClientEndMission, onExtensionUnloaded).
+    M.uilayout.sweep("extension load")
     local keys_ok, keys_err = pcall(M.tracks.register_keys)
     if not keys_ok then
         log("W", "beamcomp.track", "track editor keys could not be registered: " .. tostring(keys_err))
@@ -11777,6 +11781,8 @@ function M.onClientEndMission(_levelPath)
     racelist.forget()
     -- The track editor and every record fetched for the old map (ADR-0069).
     M.tracks.leave_level()
+    -- Last: every BeamComp app off every layout, so none is compiled at the next join (see onExtensionLoaded).
+    M.uilayout.sweep("leaving the level")
 end
 
 function M.onExtensionUnloaded()
@@ -11817,6 +11823,9 @@ function M.onExtensionUnloaded()
     if not keys_ok then
         log("W", "beamcomp.track", "track editor keys could not be given back: " .. tostring(keys_err))
     end
+    -- Every BeamComp app off every layout: the mod is leaving, and an app left on a layout is compiled at the next
+    -- join (see onExtensionLoaded). The sweep guards itself, so this hook without a pcall cannot be cut short.
+    M.uilayout.sweep("extension unload")
     log("I", LOG_TAG, "unloaded")
 end
 
