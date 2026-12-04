@@ -26,6 +26,17 @@
                     @pick="value => panel.pick('aiPreset', value)"
                 />
             </div>
+            <!-- A custom track's AI route (ADR-0069): preset to the track's own, the driven line grey without one. -->
+            <div v-if="panel.customRace()" v-bc-tip="() => panel.tip('trackRoute')" class="bc-row">
+                <span>AI route</span>
+                <SetupDropdown
+                    name="trackRoute"
+                    :label="panel.trackRouteLabel()"
+                    :options="panel.trackRouteOpts()"
+                    :selected="panel.trackRoute()"
+                    @pick="value => panel.pickTrackRoute(value)"
+                />
+            </div>
             <!-- "default" resolves to whatever Car (all) forces, so the head and the open option name it. -->
             <div v-bc-tip="() => panel.tip('aiCar')" class="bc-row">
                 <span>AI car</span>

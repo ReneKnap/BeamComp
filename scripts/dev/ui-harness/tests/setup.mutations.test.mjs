@@ -234,8 +234,8 @@ const MUTATIONS = [
     {
         what: 'the selected option is not marked',
         file: `${SETUP}/SetupDropdown.vue`,
-        find: ':class="{ sel: option.v === selected }"',
-        replace: ':class="{ sel: false }"',
+        find: ':class="{ sel: option.v === selected, ',
+        replace: ':class="{ sel: false, ',
         check: parity('the dataset push fills the lists, the race list shows each race\'s facts'),
     },
     {

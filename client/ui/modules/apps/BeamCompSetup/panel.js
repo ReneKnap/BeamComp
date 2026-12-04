@@ -69,9 +69,11 @@ export function createPanel(root) {
         // assistHoldDefault carry GE's defaults behind the optional number fields, assistKeys the keyboard keys of
         // the two assists, serverDefaults the defaults the SERVER owns (ADR-0059), carLists the server's car lists
         // (ADR-0066), null while unknown.
+        // trackEditor: GE offers the track editor's doors (ADR-0069); absent in an older GE, so no buttons.
         data: shallowReactive({
             races: [], cars: [], grids: [], configs: [], aiPalette: [], aiPoolNames: [],
             aiDefaults: null, assistHoldDefault: null, assistKeys: {}, serverDefaults: null, carLists: null,
+            trackEditor: false,
         }),
         opts: shallowReactive({
             race: [], carModel: [], classCar: [], carConfig: [], grid: [], aiCar: [], rosterCar: [],
@@ -230,7 +232,9 @@ export function createPanel(root) {
         if (field === 'race') {
             // A mode chosen for the previous track says nothing about this one: its own mode lands now if known,
             // else when GE answers. Cleared first, because the grid list depends on whether the race runs as a drag.
+            // The same holds for a custom track's AI route, which is absent unless picked (ADR-0069).
             form.mode = '';
+            delete form.trackRoute;
             rebuildGridOpts();
             requestRaceMeta(value);
             applyRecommendedMode();
@@ -302,6 +306,77 @@ export function createPanel(root) {
     // caps), not for a fixed car (its caps are dropped by the car-wins precedence).
     function showRestrictions() {
         return !panel.form.carModel || panel.form.carModel === 'random';
+    }
+
+    // ----- Custom tracks (ADR-0069) ----------------------------------------------------------------------------------
+
+    // The selected race's option when it is a custom track (racelist.options marks it), else null.
+    function customRace() {
+        const { form } = panel;
+        return panel.data.races.find(race => race && race.id === form.race && race.custom === true) || null;
+    }
+
+    // The AI route a custom track runs when the request names none: its own default, the road network when that
+    // default is a driven line the track does not have (GE falls back the same way).
+    function trackDefaultRoute(race) {
+        return race.aiRoute === 'line' && race.hasLine ? 'line' : 'road';
+    }
+
+    // The AI route the form picked for the selected custom track, or nothing: absent means the track's default, and
+    // a driven line the track does not have is not a pick.
+    function pickedTrackRoute() {
+        const race = customRace();
+        const value = panel.form.trackRoute;
+        if (!race || (value !== 'road' && value !== 'line') || (value === 'line' && !race.hasLine)) {
+            return undefined;
+        }
+        return value;
+    }
+
+    // The route the AI route row shows: the pick, else the track's default.
+    function trackRoute() {
+        const race = customRace();
+        return pickedTrackRoute() || (race ? trackDefaultRoute(race) : '');
+    }
+
+    // The two routes, the track's own default marked, the driven line grey on a track without one.
+    function trackRouteOpts() {
+        const race = customRace();
+        if (!race) {
+            return [];
+        }
+        const fallback = trackDefaultRoute(race);
+        const mark = value => (value === fallback ? ' (track default)' : '');
+        return [
+            { v: 'road', label: `road network${mark('road')}` },
+            { v: 'line', label: `driven line${mark('line')}`, disabled: !race.hasLine },
+        ];
+    }
+
+    function trackRouteLabel() {
+        const option = trackRouteOpts().find(candidate => candidate.v === trackRoute());
+        return option ? option.label : '';
+    }
+
+    // A pick of the track's own default removes the override: an absent one means that default, also after the
+    // track's default changes.
+    function pickTrackRoute(value) {
+        const race = customRace();
+        panel.ui.open = null;
+        if (!race) {
+            return;
+        }
+        if (value === trackDefaultRoute(race)) {
+            delete panel.form.trackRoute;
+            return;
+        }
+        panel.form.trackRoute = value;
+    }
+
+    // The track editor on the selected custom track (Edit track…) or on a new one (New track…). Read at the press.
+    function openTrackEditor(isEdit) {
+        const race = isEdit ? customRace() : null;
+        callInit('open_track_editor', race ? race.id : '');
     }
 
     // Asks GE to describe one race's track, unless it already has (racelist.meta_for).
@@ -385,6 +460,12 @@ export function createPanel(root) {
             overrides.mode = 'drag';
             overrides.assists = { recoverEnabled: false, repairEnabled: false };
             overrides.seeding = form.seeding || 'random';
+        }
+        // A custom track's AI route (ADR-0069), only with AI in the race and only when picked: absent means the
+        // track's own default.
+        const route = pickedTrackRoute();
+        if (route && overrides.ai) {
+            overrides.trackRoute = route;
         }
         return { race: form.race, overrides };
     }
@@ -565,6 +646,7 @@ export function createPanel(root) {
         rebuildCarListOpts();
         // Absent reads as on: a missing field means an older GE.
         panel.server.showDriverNames = !(payload && payload.showDriverNames === false);
+        data.trackEditor = !!(payload && payload.trackEditor === true);
         rebuildRaceCarOpts();
         rebuildGridOpts();
         rebuildConfigOpts();
@@ -699,7 +781,8 @@ export function createPanel(root) {
         start, labelFor, modelLabel, toggle, pick, isStrip, isDrag, recommendedMode, gridWarning, showRestrictions,
         prefetchConfigs, holdHint, lapsHint, serverHint, aiParamHint, tip, gridStale, confirmIdle, refresh,
         requestCarLists, editGrid, prepareRace, startRaceGo, canCancel, cancelRace, endRace, close, setDriverNames,
-        resetUiLayout, formJson,
+        resetUiLayout, formJson, customRace, trackRoute, trackRouteOpts, trackRouteLabel, pickTrackRoute,
+        openTrackEditor,
     });
     panel.formats = createFormats({ panel, hooks });
     panel.roster = createRoster({ panel, hooks });

@@ -160,9 +160,17 @@ function unscope(selector, scope) {
         .join(', ');
 }
 
+// Rules for features added after the port (ADR-0069), at the end of the sheet and in this order, read back like the
+// rest. Everything before them is still the original's, rule for rule.
+const ADDED_RULES = [
+    ['.bc-track-actions button', 'flex: 1 1 auto'],
+    ['.bc-dd-opt.bc-dd-off', 'color: #777;cursor: default'],
+    ['.bc-dd-opt.bc-dd-off:hover', 'background: none'],
+];
+
 // The panel's ONE sheet is the Angular sheet, rule for rule and in the same order: every selector the original had,
-// each declaration block word for word. Two changes, both checked: the root's user-select: none, and no .bc-tip rule
-// (the tooltip box is styled by BeamCompShared/tips.js).
+// each declaration block word for word. Three changes, all checked: the root's user-select: none, no .bc-tip rule
+// (the tooltip box is styled by BeamCompShared/tips.js), and the rules added after the port at the end (ADDED_RULES).
 export async function assertStylesheetVerbatim({ vfs } = {}) {
     const html = angularOriginal(APP, 'app.html');
     const original = cssRules(html.slice(html.indexOf('<style scoped>') + 14, html.indexOf('</style>')));
@@ -182,7 +190,8 @@ export async function assertStylesheetVerbatim({ vfs } = {}) {
     const tipIndex = original.findIndex(([selector]) => selector === '.bc-tip');
     assert.ok(tipIndex > 0, 'the original styled .bc-tip');
     original.splice(tipIndex, 1);
-    assert.deepEqual(ported, original);
+    assert.deepEqual(ported.slice(-ADDED_RULES.length), ADDED_RULES, 'the rules added after the port close the sheet');
+    assert.deepEqual(ported.slice(0, -ADDED_RULES.length), original);
 }
 
 // A payload that throws while the panel reads it stays inside its hook (BeamCompShared/hooks.js): one console line,
