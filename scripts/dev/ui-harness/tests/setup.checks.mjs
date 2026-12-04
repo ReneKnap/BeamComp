@@ -163,7 +163,6 @@ function unscope(selector, scope) {
 // Rules for features added after the port (ADR-0069), at the end of the sheet and in this order, read back like the
 // rest. Everything before them is still the original's, rule for rule.
 const ADDED_RULES = [
-    ['.bc-track-actions button', 'flex: 1 1 auto'],
     ['.bc-dd-opt.bc-dd-off', 'color: #777;cursor: default'],
     ['.bc-dd-opt.bc-dd-off:hover', 'background: none'],
 ];

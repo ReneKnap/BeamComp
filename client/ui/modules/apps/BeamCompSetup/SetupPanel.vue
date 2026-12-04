@@ -299,9 +299,8 @@ onMounted(() => {
   padding: 3px 14px; font-weight: 700; cursor: pointer; }
 .bc-setup :deep(.bc-lock-ok[disabled]) { background: #444; color: #999; cursor: default; }
 .bc-setup :deep(.bc-lock-error) { font-size: 12px; color: #f0a0a0; min-height: 16px; }
-/* Added after the port. The track editor's two doors share their row evenly (ADR-0069). */
-.bc-setup :deep(.bc-track-actions button) { flex: 1 1 auto; }
-/* An option that cannot be picked: the AI route's driven line on a track without one (ADR-0069). */
+/* Added after the port. An option that cannot be picked: the AI route's driven line on a track without one
+   (ADR-0069). */
 .bc-setup :deep(.bc-dd-opt.bc-dd-off) { color: #777; cursor: default; }
 .bc-setup :deep(.bc-dd-opt.bc-dd-off:hover) { background: none; }
 </style>

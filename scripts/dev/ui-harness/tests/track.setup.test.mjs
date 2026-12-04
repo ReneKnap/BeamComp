@@ -9,7 +9,7 @@ import { installDom } from '../lib/dom.mjs';
 import { createWorld } from '../lib/world.mjs';
 import { mountVueApp } from '../lib/vue.mjs';
 import {
-    choose, clickButton, GRIDS, lastArgument, openDropdown, POOL_NAMES, RACE_CIRCUIT, rowByLabel, SETUP_DATA,
+    choose, clickButton, clickOn, GRIDS, lastArgument, openDropdown, POOL_NAMES, RACE_CIRCUIT, rowByLabel, SETUP_DATA,
     STORED_FORM, toggleCheckbox,
 } from './setup.scenarios.mjs';
 
@@ -41,8 +41,13 @@ async function mountPanel(t, { data = TRACK_DATA, form = { ...STORED_FORM, race:
     return { app, world };
 }
 
-function buttonCaptions(app) {
-    return app.queryAll('button').map(button => button.textContent.trim());
+// The small buttons behind the race dropdown on the Race row: the track editor's doors.
+function raceRowDoors(app) {
+    return [...rowByLabel(app, 'Race').querySelectorAll('button.bc-refresh')];
+}
+
+function doorCaptions(app) {
+    return raceRowDoors(app).map(button => button.textContent.trim());
 }
 
 function routeHead(app) {
@@ -60,21 +65,23 @@ async function confirmedOverrides(app) {
 }
 
 test('without GE\'s trackEditor flag the panel shows no door to the track editor', async t => {
-    const { app } = await mountPanel(t, { data: SETUP_DATA, form: STORED_FORM });
-    assert.ok(!buttonCaptions(app).includes('New track…'));
-    assert.ok(!buttonCaptions(app).includes('Edit track…'));
+    const { app } = await mountPanel(t, { data: SETUP_DATA, form: { ...STORED_FORM, race: LOOP } });
+    assert.deepEqual(doorCaptions(app), []);
     assert.ok(!hasRouteRow(app));
     await app.unmount();
 });
 
-test('New track… opens an empty editor; Edit track… appears on a custom track and opens it', async t => {
+test('the doors sit behind the race dropdown like the grid row\'s Edit…: New… always, Edit… on a custom track', async t => {
     const { app, world } = await mountPanel(t, { form: STORED_FORM });
-    assert.ok(buttonCaptions(app).includes('New track…'));
-    assert.ok(!buttonCaptions(app).includes('Edit track…'), 'a game race has no track to edit');
-    await clickButton(app, 'New track…');
+    assert.deepEqual(doorCaptions(app), ['New…'], 'a game race has no track to edit');
+    const gridEdit = [...rowByLabel(app, 'Grid').querySelectorAll('button')].find(button => button.textContent.trim() === 'Edit…');
+    assert.equal(raceRowDoors(app)[0].className, gridEdit.className, 'styled exactly like the grid row\'s Edit…');
+    assert.equal(app.queryAll('.bc-track-actions').length, 0, 'no row of its own any more');
+    await clickButton(app, 'New…');
     assert.equal(world.lua.at(-1), "beamcomp_init.open_track_editor('')");
     await choose(app, 'Race', 'Loop');
-    await clickButton(app, 'Edit track…');
+    assert.deepEqual(doorCaptions(app), ['New…', 'Edit…']);
+    await clickOn(app, raceRowDoors(app)[1]);
     assert.equal(world.lua.at(-1), `beamcomp_init.open_track_editor('${LOOP}')`);
     await app.unmount();
 });
