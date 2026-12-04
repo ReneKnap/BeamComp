@@ -11,7 +11,7 @@ import { consoleReporter, useAppBoundary } from '../BeamCompShared/errors.js';
 import TrackEditor from './TrackEditor.vue';
 
 // The UI half of the build proof, the same string as BUILD_MARKER in GE's init.lua.
-const UI_BUILD = '0.10.0-trackeditor-r1/2026-12-04';
+const UI_BUILD = '0.10.0-trackeditor-r2/2026-12-04';
 
 useAppBoundary({ build: UI_BUILD, report: consoleReporter('track editor') });
 </script>

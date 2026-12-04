@@ -8,7 +8,7 @@ import { createVfs } from '../lib/vfs.mjs';
 import { mountVueApp } from '../lib/vue.mjs';
 import { APP, BINDINGS, idleState, trackList, trackState } from './track.fixtures.mjs';
 
-export const UI_BUILD = '0.10.0-trackeditor-r1/2026-12-04';
+export const UI_BUILD = '0.10.0-trackeditor-r2/2026-12-04';
 export const MOUNT_LINE = `[beamcomp.ui] track editor: vue app mounted (ui ${UI_BUILD}, shared vuebase-r1 from /ui/modules/apps/BeamCompShared)`;
 export const GUARD_LINE = "[beamcomp.ui] track editor: fields pause the game keys through the game's vBngTextInput directive";
 
