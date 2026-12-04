@@ -21,6 +21,7 @@ client/
   ui/modules/apps/BeamCompSetup/     race setup panel
   ui/modules/apps/BeamCompGridEditor/  grid editor panel
   ui/modules/apps/BeamCompControls/  assist keys window
+  ui/modules/apps/BeamCompTrackEditor/  track editor panel
   ui/modules/apps/BeamCompShared/    helpers the Vue apps import
 ```
 
@@ -101,10 +102,11 @@ marker when shipping a client-visible fix that needs an in-game re-test.
 
 ## The UI apps
 
-The four apps under `client/ui/modules/apps/` run on the game's own Vue runtime. A Vue app is an `app.vue` next
+The five apps under `client/ui/modules/apps/` run on the game's own Vue runtime. A Vue app is an `app.vue` next
 to its `app.json`. The game compiles the `.vue` files when its UI starts, so there is no build step. Each app
 logs which UI build it runs, the same string as `BUILD_MARKER`. The controls window writes the line through GE,
-the race HUD, the grid editor and the setup panel through the UI's console, which `beamng.log` records as well:
+the race HUD, the grid editor, the setup panel and the track editor through the UI's console, which `beamng.log`
+records as well:
 
 ```
 I|GELua.beamcomp_init.beamcomp.ui| controls window: vue app mounted (ui 0.10.0-<item>-r1/<date>, shared <version> from /ui/modules/apps/BeamCompShared)
@@ -116,7 +118,7 @@ few, while joining a server and followed by that app's mount line is the game re
 mounts the mod, not a defect. A compile error with no mount line after it is one.
 
 `scripts/dev/ui-harness/` checks the Vue apps headless through BeamNG's own UI runtime, against the Angular
-originals, which it reads from git: `npm ci`, then `npm run check` and `npm test` in that folder. Its README has
+originals where an app had one, which it reads from git: `npm ci`, then `npm run check` and `npm test` in that folder. Its README has
 the details.
 
 ## Building the download
@@ -135,7 +137,7 @@ Two things it refuses to do:
 
 - **Invent a version.** It reads `PLUGIN_VERSION` from `server/main.lua`, so the number on the zip is
   the number the server reports back with `/beamcomp`. Bump it there.
-- **Ship a package that disagrees with itself.** The four `ui/modules/apps/*/app.json` carry their own
+- **Ship a package that disagrees with itself.** The five `ui/modules/apps/*/app.json` carry their own
   `version` because BeamNG reads them directly, and nothing at runtime compares them to the plugin. The
   packaging step does, and a mismatch stops the build.
 

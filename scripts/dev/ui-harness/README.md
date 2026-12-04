@@ -55,6 +55,9 @@ the in-game test.
   normalisation.
 - **Mutations:** add the app's promises to `tests/mutations.test.mjs`: a pattern in a source, its replacement,
   and the check that must catch it. The check runs on the real sources first and must pass there.
+- **No Angular original** (the track editor): there is no parity, so each promise is a named check in
+  `tests/<app>.checks.mjs`, run on the real sources by `<app>.test.mjs` and on changed copies by
+  `<app>.mutations.test.mjs`.
 - **Fixtures:** put files into `vfs.overlay` (see `tests/harness.test.mjs`).
 
 ## The pattern every app follows (ADR-0068)

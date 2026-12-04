@@ -19,7 +19,7 @@
 
   The version is READ from PLUGIN_VERSION in server/main.lua, never passed in,
   so the number on the zip is the number the server reports back with
-  /beamcomp. The four ui/modules/apps/*/app.json carry their own copy (BeamNG
+  /beamcomp. The five ui/modules/apps/*/app.json carry their own copy (BeamNG
   reads them directly) and are checked against it here; a mismatch stops the
   build rather than shipping a package that disagrees with itself.
 
