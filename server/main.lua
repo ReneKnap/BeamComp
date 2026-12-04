@@ -35,7 +35,9 @@
 --                 default, [1..16]); preset easy|medium|hard, aicar=/aiaggr=/aiskill=/airubber=/aiavoid=
 --                 configure their vehicle + driving. airoute=snap|direct picks the AI line (snap =
 --                 road-navgraph snap, default; direct = exact custom-navgraph race line, off-road,
---                 Step-3b). AI mix into random and sort by reported pwr; else back of grid.
+--                 Step-3b). On a custom track airoute=road|line picks WHICH line the AI take (the road
+--                 network between the gates, or the line driven when it was built; ADR-0069).
+--                 AI mix into random and sort by reported pwr; else back of grid.
 --                 ailimit=off frees the AI from the vehicle limit (default on: an AI car over the caps is
 --                 swapped for one that fits, owner-side, feature ai-cars-follow-vehicle-limit).
 --                 start order (ADR-0033/0040/0041): order=entry (default) | random | last (prev race
@@ -85,6 +87,8 @@
 --                 The same lines are sent unasked once per connection, when that report arrives, and the
 --                 race-setup panel's "Send keys" button ("remindKeys", admin-gated) re-sends them to
 --                 everyone.
+--   /trackui      open the asking admin's track editor (ADR-0069; admin-gated): build a custom track on the
+--                 current map by driving it, store it here (beamcomp.tracks.json), race it like any race.
 --   /beamcomp     diagnostic ping -- replies in chat AND sends a "ping" event the client
 --                 mod surfaces.
 -- All commands suppress their own chat echo. Anything else relays as normal chat.
@@ -701,6 +705,45 @@ grid_store.MSG_PRESET_FETCH = "presetFetch"       -- panel loads a preset: reque
 grid_store.MSG_PRESET_LIST_REQ = "presetListReq"  -- panel lists a map's saved presets (read-only)
 grid_store.MSG_PRESET_DATA = "presetData"         -- reply to presetFetch: a preset's form blob (server -> client)
 grid_store.MSG_PRESET_LIST = "presetList"         -- reply to presetListReq: the map's saved preset names (server -> client)
+
+-- Custom tracks (ADR-0069): a race an admin built on the current map in the track editor, stored here so every
+-- machine can race it without installing anything. A record is opaque to this server, like a grid record
+-- (ADR-0005): it is shape-checked, stamped with a revision and relayed. The one documented read is `facts`, the
+-- table the saving client computed for the race lists, which is copied verbatim into the list. No gate and no
+-- coordinate is ever read here.
+--
+-- tracks[map][name] = record; `rev` is the store-wide revision counter, so a client can tell a re-saved track
+-- from the copy it fetched earlier. Persisted in beamcomp.tracks.json beside the grids and preserved by
+-- deploy.ps1 the same way; no seed file ships (a fresh server simply has none).
+--
+-- Its own namespace, the one top-level local this feature spends (198 of 200). The functions are assigned
+-- further down, beside the grid and preset handlers whose helpers they share (grid_store.audience, deliver,
+-- echo_write); a table field needs no forward declaration.
+local custom_tracks = {
+    CANDIDATE_PATHS = {
+        "Resources/Server/BeamComp/beamcomp.tracks.json",
+        "beamcomp.tracks.json",
+    },
+    CHAT_COMMAND = "/trackui",              -- open the asking admin's track editor (admin-gated)
+    MSG_OPEN = "trackEditorOpen",           -- server -> one client: open the track editor
+    MSG_SAVE = "customTrackSave",           -- client -> server: store a track {map, name, track, overwrite} (admin-gated)
+    MSG_DELETE = "customTrackDelete",       -- client -> server: delete a track and its grids {map, name} (admin-gated)
+    MSG_FETCH = "customTrackFetch",         -- client -> server: one track's record {map, name, target} (read-only)
+    MSG_LIST_REQ = "customTrackListReq",    -- client -> server: the map's tracks {map, target} (read-only)
+    MSG_LIST = "customTrackList",           -- server -> client(s): {map, tracks = [{name, rev, facts}], target}
+    MSG_DATA = "customTrackData",           -- server -> asker: {map, name, found, track, target}
+    MSG_RESULT = "customTrackResult",       -- server -> writer: {op, name, ok, reason}
+    -- The id of a custom track is <map>/custom/<name>. The client composes it with the same rule
+    -- (race/customtrack.lua M.id); this server composes it only to find a deleted track's grids and never parses one.
+    ID_SEGMENT = "/custom/",
+    MAX_NAME_BYTES = 32,
+    -- A record larger than this is refused: about five times a long track with a full driven line.
+    MAX_TRACK_BYTES = 65536,
+    tracks = {},
+    rev = 0,
+    path = nil,
+    loaded = false,
+}
 
 -- Persistent per-run records (ADR-0050, superseding ADR-0027 §1/§2). The truth on disk is an
 -- APPEND-ONLY run log: one JSON object per line, one line per run, written with io.open(path, "a").
@@ -1350,8 +1393,8 @@ function access.log_startup_state()
         log_info("beamcomp.cfg", "#############################################################")
         log_info("beamcomp.cfg", "#  NO ADMIN PROTECTION IS ACTIVE                            #")
         log_info("beamcomp.cfg", "#  EVERY player on this server may start and abort races,   #")
-        log_info("beamcomp.cfg", "#  overwrite and delete saved grids and presets, and run    #")
-        log_info("beamcomp.cfg", "#  the championship and tournament.                         #")
+        log_info("beamcomp.cfg", "#  overwrite and delete saved grids, tracks and presets,    #")
+        log_info("beamcomp.cfg", "#  and run the championship and tournament.                 #")
         log_info("beamcomp.cfg", "#  Set \"racePassword\" in beamcomp.config.ini and restart.   #")
         log_info("beamcomp.cfg", "#############################################################")
         return
@@ -1878,6 +1921,125 @@ function grid_store.write_presets()
         end
     end
     log_info("beamcomp.preset", "could not open any presets path for writing")
+    return false
+end
+
+-- Custom track store I/O (ADR-0069), the grid and preset pattern once more: candidate paths, a pcall-guarded
+-- decode, a lazy load after a file-watch reload, an atomic write back to the loaded path.
+
+-- Read + decode the tracks file from the first candidate path that opens: the decoded table + path, or nil +
+-- path + "parse" / "missing".
+function custom_tracks.read()
+    for _, path in ipairs(custom_tracks.CANDIDATE_PATHS) do
+        local file = io.open(path, "r")
+        if file then
+            local contents = file:read("*a")
+            file:close()
+            local ok, decoded = pcall(Util.JsonDecode, contents)
+            if not ok or type(decoded) ~= "table" then
+                return nil, path, "parse"
+            end
+            return decoded, path, nil
+        end
+    end
+    return nil, nil, "missing"
+end
+
+-- Populate the store from the file. A missing or unreadable file leaves it empty; a record that is not a table
+-- is dropped on the way in. The revision counter never runs behind a stored record's own revision, so a
+-- hand-edited file cannot make two saves share a number.
+function custom_tracks.load()
+    custom_tracks.tracks = {}
+    custom_tracks.rev = 0
+    local data, path, err = custom_tracks.read()
+    custom_tracks.path = path
+    if not data then
+        if err == "parse" then
+            log_info("beamcomp.track", "tracks file at " .. tostring(path) .. " is not valid JSON; starting with no tracks")
+        else
+            log_info("beamcomp.track", "no tracks file found; starting with no tracks")
+        end
+        return
+    end
+    local count = 0
+    local highest = tonumber(data.rev) or 0
+    for map, map_tracks in pairs(type(data.tracks) == "table" and data.tracks or {}) do
+        if type(map) == "string" and type(map_tracks) == "table" then
+            for name, record in pairs(map_tracks) do
+                if type(name) == "string" and type(record) == "table" then
+                    custom_tracks.tracks[map] = custom_tracks.tracks[map] or {}
+                    custom_tracks.tracks[map][name] = record
+                    highest = math.max(highest, tonumber(record.rev) or 0)
+                    count = count + 1
+                end
+            end
+        end
+    end
+    custom_tracks.rev = highest
+    log_info("beamcomp.track", string.format("loaded %d track(s) from %s", count, path))
+end
+
+-- Populate the store once per Lua-state instance, lazily: robust to the file-watch reload that rebuilds this
+-- table without re-firing onInit (the same reason as ensure_grids_loaded).
+function custom_tracks.ensure_loaded()
+    if custom_tracks.loaded then
+        return
+    end
+    custom_tracks.loaded = true
+    custom_tracks.load()
+end
+
+-- Serialize the store and write it back atomically (temp file, then swap), trying the loaded path first.
+-- Returns true + path, or false.
+function custom_tracks.write()
+    local ok, encoded = pcall(Util.JsonEncode, {tracks = custom_tracks.tracks, rev = custom_tracks.rev})
+    if not ok then
+        log_info("beamcomp.track", "could not encode tracks: " .. tostring(encoded))
+        return false
+    end
+    local candidates = {}
+    if custom_tracks.path then
+        candidates[#candidates + 1] = custom_tracks.path
+    end
+    for _, path in ipairs(custom_tracks.CANDIDATE_PATHS) do
+        candidates[#candidates + 1] = path
+    end
+    for _, path in ipairs(candidates) do
+        local tmp = path .. ".tmp"
+        local file = io.open(tmp, "w")
+        if file then
+            local ok_write = file:write(encoded)
+            local ok_close = file:close()
+            if ok_write and ok_close then
+                -- os.rename cannot overwrite on Windows, so the target goes first (see write_grids). A rename that
+                -- fails after that puts the old file back, so a restart still finds the tracks it had; the new
+                -- content stays in the temp file.
+                local old_file = io.open(path, "r")
+                local old_content = old_file and old_file:read("*a") or nil
+                if old_file then
+                    old_file:close()
+                end
+                os.remove(path)
+                if os.rename(tmp, path) then
+                    custom_tracks.path = path
+                    return true, path
+                end
+                if old_content then
+                    local restore = io.open(path, "w")
+                    if restore then
+                        restore:write(old_content)
+                        restore:close()
+                    end
+                end
+                log_info("beamcomp.track", "could not commit tracks write at " .. path .. "; the old file is back, "
+                    .. "the new content is in " .. tmp)
+                return false
+            end
+            log_info("beamcomp.track", "could not write tracks temp at " .. path)
+            os.remove(tmp)
+        end
+    end
+    log_info("beamcomp.track", "could not open any tracks path for writing")
     return false
 end
 
@@ -6288,6 +6450,8 @@ local function start_race(race_name, owner_id, overrides, map, race_id, race_dat
                     -- Relayed, never interpreted (ADR-0005).
                     bindLimit = overrides.ai.bindLimit,
                     classDrop = tour.is_active() or nil,
+                    -- A custom track's AI route (ADR-0069), nil = the track's own default.
+                    trackRoute = overrides.trackRoute,
                 } or nil,
                 mode = overrides.mode,            -- nil = auto (client derives from meta.closed); ADR-0013
                 laps = overrides.laps,            -- nil = auto (client uses meta.defaultLaps); ADR-0013
@@ -8016,7 +8180,7 @@ local RACE_USAGE =
     .. "[maxhp=<n>] [maxpwr=<n>] [maxkg=<n>] [minkg=<n>] "
     .. "[order=entry|random|last|pwr|championship|quali[:rev]] [quali=<min>] "
     .. "[ai <n> [easy|medium|hard]] [aicar=<model[:config]>] [ailimit=on|off] "
-    .. "[aiaggr=/aiskill=/airubber=<0..1>] [aiavoid=on|off] [airoute=snap|direct] "
+    .. "[aiaggr=/aiskill=/airubber=<0..1>] [aiavoid=on|off] [airoute=snap|direct|road|line] "
     .. "[seed=random|quali] [all]"
 
 -- Opt-in recover/repair assist hold time (ADR-0017): the seconds the player must hold the key before
@@ -8192,6 +8356,11 @@ local function parse_ai_param_token(token)
         local lowered = raw:lower()
         if lowered == "snap" or lowered == "direct" then
             return key, lowered
+        end
+        -- A custom track's AI route (ADR-0069): which line the AI take, not how they follow it. Filed apart
+        -- by the caller, like limit.
+        if lowered == "road" or lowered == "line" then
+            return "track", lowered
         end
         return nil
     end
@@ -8371,6 +8540,9 @@ local function parse_race_args(argument)
                     local ai_key, ai_value = parse_ai_param_token(token)
                     if ai_key == "limit" then
                         ai_bind_limit = ai_value
+                        handled = true
+                    elseif ai_key == "track" then
+                        overrides.trackRoute = ai_value
                         handled = true
                     elseif ai_key then
                         ai_params[ai_key] = ai_value
@@ -8603,7 +8775,7 @@ local function begin_race_request(player_id, player_name, race_name, overrides, 
         order_echo = " order=" .. overrides.order.mode .. (overrides.order.rev and ":rev" or "")
     end
     log_info("beamcomp.race", string.format(
-        "race '%s' by %s (phase %s)%s%s%s%s recover=%s repair=%s%s%s%s%s%s%s%s%s%s",
+        "race '%s' by %s (phase %s)%s%s%s%s recover=%s repair=%s%s%s%s%s%s%s%s%s%s%s",
         race_name, player_name, session.phase,
         overrides.mode and (" mode=" .. overrides.mode) or "",
         overrides.laps and (" laps=" .. overrides.laps) or "",
@@ -8622,6 +8794,7 @@ local function begin_race_request(player_id, player_name, race_name, overrides, 
             .. (overrides.ai.explicit and "" or "(default)")
             .. (overrides.ai.preset and (" " .. overrides.ai.preset) or "")
             .. (overrides.ai.bindLimit == false and " ailimit=off" or "")) or "",
+        overrides.trackRoute and (" airoute=" .. overrides.trackRoute) or "",
         format and (" format=" .. format.mode) or ""))
 
     -- Race-blind, so we cannot vet the options against geometry here (ADR-0005). Ask the issuer's
@@ -8653,6 +8826,10 @@ local function begin_race_request(player_id, player_name, race_name, overrides, 
         car = overrides.car,
         aiCar = overrides.ai and overrides.ai.car or nil,
         aiRoster = grid_fit.roster_cars(overrides.ai and overrides.ai.roster),
+        -- Whether the race asks for AI, and on a custom track which route they take (ADR-0069): the issuer's
+        -- client checks there is one and answers noAi when there is none.
+        ai = overrides.ai and true or nil,
+        trackRoute = overrides.trackRoute,
     })
 end
 
@@ -9014,6 +9191,14 @@ local function handle_race_validation(player_id, payload)
             log_info("beamcomp.race", string.format("/race '%s' refused: drag race inside a class-drop",
                 pending.race))
             return
+        end
+        -- A custom track the issuer's client found no AI route on (ADR-0069): no road between two gates and no
+        -- driven line. The race starts without AI rather than with cars that cannot drive it, and the issuer
+        -- reads why. The reason is the client's own sentence, relayed like `reason` below.
+        if overrides.ai and type(payload.noAi) == "string" and payload.noAi ~= "" then
+            overrides.ai = nil
+            MP.SendChatMessage(pending.owner_id, "BeamComp: the race starts without AI: " .. payload.noAi)
+            log_info("beamcomp.race", string.format("race '%s' starts without AI: %s", pending.race, payload.noAi))
         end
         -- No custom grid for the variant this race runs (ADR-0067 amendment 2026-11-16): a warning, never a
         -- refusal. The panel shows its own line; a typed /race hears it in chat.
@@ -10574,6 +10759,11 @@ local function on_chat_message(player_id, player_name, message)
         return 1  -- suppress the command's own chat echo
     end
 
+    if command == custom_tracks.CHAT_COMMAND then
+        custom_tracks.handle_open(player_id, player_name)
+        return 1  -- suppress the command's own chat echo
+    end
+
     if command == champ.CHAT_COMMAND then
         champ.handle_command(player_id, player_name, argument)
         return 1  -- suppress the command's own chat echo
@@ -11269,6 +11459,266 @@ function grid_store.handle_preset_list_request(player_id, payload)
     grid_store.send_preset_list({player_id}, map, "request")
 end
 
+-- ===== custom tracks (ADR-0069) =====================================================================
+-- The track editor's server half: store, list, fetch, delete and the /trackui open. Every write and the open
+-- go through is_race_admin with the player id; the list and the fetch are read-only and ungated, like the
+-- grid ones. A list goes to the asker for a request and, after a write that changed the store, to everybody
+-- (grid_store.audience, ADR-0023 amendment 2026-10-10); it names its map, and a client on another map drops it.
+
+-- The race id of a stored track, by the rule the client uses too. Only composed here, never parsed.
+function custom_tracks.race_id(map, name)
+    return map .. custom_tracks.ID_SEGMENT .. name
+end
+
+-- Whether a name is one a track can be saved under: 1..32 bytes of letters, digits, "_" and "-", so it is one
+-- chat token for /race and safe in every list and log line.
+function custom_tracks.valid_name(name)
+    return type(name) == "string" and name ~= "" and #name <= custom_tracks.MAX_NAME_BYTES
+        and name:match("^[%w_%-]+$") ~= nil
+end
+
+-- The shape check, and nothing more (ADR-0005): the tables a record has to carry, and its size. Returns the
+-- reason it is refused, or nil, plus the encoded size for the log line.
+function custom_tracks.shape_problem(track)
+    if type(track) ~= "table" then
+        return "no track"
+    end
+    if type(track.start) ~= "table" or type(track.gates) ~= "table" or type(track.facts) ~= "table" then
+        return "a start, a gate list and the facts are needed"
+    end
+    if (track.finish ~= nil and type(track.finish) ~= "table") or (track.line ~= nil and type(track.line) ~= "table") then
+        return "a finish or a driven line that is not a table"
+    end
+    local ok, encoded = pcall(Util.JsonEncode, track)
+    if not ok or type(encoded) ~= "string" then
+        return "it cannot be encoded"
+    end
+    if #encoded > custom_tracks.MAX_TRACK_BYTES then
+        return string.format("%d B is more than %d B", #encoded, custom_tracks.MAX_TRACK_BYTES)
+    end
+    return nil, #encoded
+end
+
+-- A stored name on `map` that equals `name` ignoring case but not exactly, or nil. Names resolve without case
+-- in /race, so two such tracks could never be told apart there.
+function custom_tracks.case_clash(map, name)
+    local lowered = name:lower()
+    for stored in pairs(custom_tracks.tracks[map] or {}) do
+        if stored ~= name and stored:lower() == lowered then
+            return stored
+        end
+    end
+    return nil
+end
+
+-- Send a map's tracks to `recipients`: names, revisions and the facts the lists show, never a gate.
+function custom_tracks.send_list(recipients, map, reason, target)
+    custom_tracks.ensure_loaded()
+    local entries = {}
+    local map_tracks = type(map) == "string" and custom_tracks.tracks[map] or nil
+    for name, record in pairs(map_tracks or {}) do
+        entries[#entries + 1] = {name = name, rev = record.rev, facts = record.facts}
+    end
+    table.sort(entries, function(a, b) return a.name < b.name end)
+    local list_map = type(map) == "string" and map or nil
+    grid_store.deliver("beamcomp.track", custom_tracks.MSG_LIST, {tracks = entries, map = list_map, target = target},
+        recipients, string.format("track list of map %s (%d track(s)), %s", grid_store.map_text(list_map),
+            #entries, reason))
+end
+
+-- The outcome of a save or delete for the writer's track editor; the chat line beside it is for the person.
+function custom_tracks.reply(player_id, op, name, ok, reason)
+    send_event(player_id, custom_tracks.MSG_RESULT, {op = op, name = name, ok = ok, reason = reason})
+end
+
+-- Refuse a write: one chat line and the editor's answer. `op` is "save" or "delete".
+function custom_tracks.refuse_write(player_id, op, name, reason)
+    local done = op == "save" and "saved" or "deleted"
+    MP.SendChatMessage(player_id, "BeamComp: track '" .. tostring(name) .. "' not " .. done .. ": " .. reason)
+    custom_tracks.reply(player_id, op, name, false, reason)
+end
+
+-- /trackui: open the asking admin's track editor. The client refuses it during a race itself (notice.say),
+-- where the editor's draw and keys would get into the race.
+function custom_tracks.handle_open(player_id, player_name)
+    if not is_race_admin(player_name, player_id) then
+        access.refuse(player_id, "edit tracks")
+        log_info("beamcomp.track", "denied " .. custom_tracks.CHAT_COMMAND .. " from " .. tostring(player_name)
+            .. " (not a race admin)")
+        return
+    end
+    send_event(player_id, custom_tracks.MSG_OPEN, {})
+    log_info("beamcomp.track", custom_tracks.CHAT_COMMAND .. " open by " .. player_name)
+end
+
+-- Store a track. An existing name is replaced only when the request says so (the editor asks "sure?" first), so
+-- a save racing another admin's never overwrites unasked. Payload: {map, name, track, overwrite}.
+function custom_tracks.handle_save(player_id, payload)
+    local player_name = player_name_of(player_id)
+    if not player_name or not is_race_admin(player_name, player_id) then
+        access.refuse(player_id, "save tracks")
+        return
+    end
+    local map = type(payload) == "table" and payload.map or nil
+    local name = type(payload) == "table" and payload.name or nil
+    if type(map) ~= "string" or map == "" or not custom_tracks.valid_name(name) then
+        custom_tracks.refuse_write(player_id, "save", name, "bad name or map")
+        return
+    end
+    local problem, bytes = custom_tracks.shape_problem(payload.track)
+    if problem then
+        custom_tracks.refuse_write(player_id, "save", name, problem)
+        log_info("beamcomp.track", string.format("save of '%s' on '%s' by %s refused: %s", name, map, player_name,
+            problem))
+        return
+    end
+    custom_tracks.ensure_loaded()
+    local clash = custom_tracks.case_clash(map, name)
+    if clash then
+        custom_tracks.refuse_write(player_id, "save", name, "a track called '" .. clash
+            .. "' exists on this map, and names do not depend on case")
+        return
+    end
+    local map_tracks = custom_tracks.tracks[map] or {}
+    local previous = map_tracks[name]
+    if previous and payload.overwrite ~= true then
+        custom_tracks.refuse_write(player_id, "save", name, "a track called '" .. name .. "' exists, confirm to overwrite it")
+        grid_store.echo_write(custom_tracks.send_list, player_id, map, "track save", "no-op")
+        return
+    end
+
+    local track = payload.track
+    custom_tracks.rev = custom_tracks.rev + 1
+    track.rev = custom_tracks.rev
+    map_tracks[name] = track
+    custom_tracks.tracks[map] = map_tracks
+    local ok, path = custom_tracks.write()
+    if not ok then
+        -- Memory follows the file: the list must never name a track the file has not got.
+        map_tracks[name] = previous
+        if next(map_tracks) == nil then
+            custom_tracks.tracks[map] = nil
+        end
+        MP.SendChatMessage(player_id, "BeamComp: could not write tracks file")
+        custom_tracks.reply(player_id, "save", name, false, "the tracks file could not be written")
+        grid_store.echo_write(custom_tracks.send_list, player_id, map, "track save", "write failed")
+        return
+    end
+    MP.SendChatMessage(player_id, "BeamComp: saved track '" .. name .. "' on " .. map)
+    log_info("beamcomp.track", string.format("saved track '%s' on map '%s' (%d B, rev %d, %s) by %s", name, map, bytes,
+        track.rev, tostring(path), player_name))
+    custom_tracks.reply(player_id, "save", name, true, nil)
+    grid_store.echo_write(custom_tracks.send_list, player_id, map, "track save", "changed")
+end
+
+-- Remove a deleted track's grids and its default, and write the grids file when that changed anything.
+-- Returns how many grids went and whether the grids file is in step with memory.
+function custom_tracks.delete_grids(map, race_id)
+    ensure_grids_loaded()
+    local map_grids = grid_store.grids[map]
+    local race_grids = type(map_grids) == "table" and map_grids[race_id] or nil
+    local count = 0
+    for _ in pairs(type(race_grids) == "table" and race_grids or {}) do
+        count = count + 1
+    end
+    if type(map_grids) == "table" then
+        map_grids[race_id] = nil
+    end
+    local map_defaults = grid_store.defaults[map]
+    local had_default = type(map_defaults) == "table" and map_defaults[race_id] ~= nil
+    if had_default then
+        map_defaults[race_id] = nil
+    end
+    if count == 0 and not had_default then
+        return 0, true
+    end
+    return count, write_grids() == true
+end
+
+-- Delete a track and its saved grids (a grid keyed by a race that no longer exists is unreachable). The track
+-- list and, when grids went, the grid list are echoed. Payload: {map, name}.
+function custom_tracks.handle_delete(player_id, payload)
+    local player_name = player_name_of(player_id)
+    if not player_name or not is_race_admin(player_name, player_id) then
+        access.refuse(player_id, "delete tracks")
+        return
+    end
+    local map = type(payload) == "table" and payload.map or nil
+    local name = type(payload) == "table" and payload.name or nil
+    if type(map) ~= "string" or map == "" or type(name) ~= "string" or name == "" then
+        custom_tracks.refuse_write(player_id, "delete", name, "bad name or map")
+        return
+    end
+    custom_tracks.ensure_loaded()
+    local map_tracks = custom_tracks.tracks[map]
+    local record = type(map_tracks) == "table" and map_tracks[name] or nil
+    if not record then
+        MP.SendChatMessage(player_id, "BeamComp: no track '" .. name .. "' on " .. map)
+        custom_tracks.reply(player_id, "delete", name, false, "there is no such track")
+        grid_store.echo_write(custom_tracks.send_list, player_id, map, "track delete", "no-op")
+        return
+    end
+    map_tracks[name] = nil
+    if next(map_tracks) == nil then
+        custom_tracks.tracks[map] = nil
+    end
+    if not custom_tracks.write() then
+        custom_tracks.tracks[map] = map_tracks
+        map_tracks[name] = record
+        MP.SendChatMessage(player_id, "BeamComp: could not write tracks file")
+        custom_tracks.reply(player_id, "delete", name, false, "the tracks file could not be written")
+        grid_store.echo_write(custom_tracks.send_list, player_id, map, "track delete", "write failed")
+        return
+    end
+    local race_id = custom_tracks.race_id(map, name)
+    local grids, grids_written = custom_tracks.delete_grids(map, race_id)
+    local message = "BeamComp: deleted track '" .. name .. "' on " .. map
+    if grids > 0 then
+        message = message .. string.format(" and its %d saved grid%s", grids, grids == 1 and "" or "s")
+    end
+    if not grids_written then
+        message = message .. ", but the grids file could not be written"
+    end
+    MP.SendChatMessage(player_id, message)
+    log_info("beamcomp.track", string.format("deleted track '%s' on map '%s' with %d grid(s) by %s", name, map, grids,
+        player_name))
+    custom_tracks.reply(player_id, "delete", name, true, nil)
+    grid_store.echo_write(custom_tracks.send_list, player_id, map, "track delete", "changed")
+    if grids > 0 and grids_written then
+        grid_store.echo_write(grid_store.send_grid_list, player_id, map, "track delete", "changed")
+    end
+end
+
+-- One track's record for the client that needs its geometry: the editor on load, the issuer at validation, the
+-- grid editor and the owner for the AI. Read-only and ungated. `target` is the asker's routing string, relayed
+-- untouched. Payload: {map, name, target}.
+function custom_tracks.handle_fetch(player_id, payload)
+    local map = type(payload) == "table" and payload.map or nil
+    local name = type(payload) == "table" and payload.name or nil
+    local target = type(payload) == "table" and type(payload.target) == "string" and payload.target or nil
+    custom_tracks.ensure_loaded()
+    local map_tracks = type(map) == "string" and custom_tracks.tracks[map] or nil
+    local record = type(name) == "string" and type(map_tracks) == "table" and map_tracks[name] or nil
+    if type(record) ~= "table" then
+        send_event(player_id, custom_tracks.MSG_DATA, {map = map, name = name, found = false, target = target})
+        log_info("beamcomp.track", string.format("fetch of track '%s' on %s by id %s: not found", tostring(name),
+            grid_store.map_text(map), tostring(player_id)))
+        return
+    end
+    send_event(player_id, custom_tracks.MSG_DATA, {map = map, name = name, found = true, track = record, target = target})
+    local _, bytes = custom_tracks.shape_problem(record)
+    log_info("beamcomp.track", string.format("track '%s' of map '%s' (%s B, rev %s) -> id %s, target %s", name, map,
+        tostring(bytes), tostring(record.rev), tostring(player_id), tostring(target or "none")))
+end
+
+-- The map's tracks for the asker. Read-only and ungated. Payload: {map, target}.
+function custom_tracks.handle_list_request(player_id, payload)
+    local map = type(payload) == "table" and payload.map or nil
+    local target = type(payload) == "table" and type(payload.target) == "string" and payload.target or nil
+    custom_tracks.send_list({player_id}, map, "request, target " .. (target or "none"), target)
+end
+-- ===== end custom tracks ==============================================================================
+
 -- Coerce the settings UI's decoded overrides into the shape begin_race_request/start_race expect (the
 -- parse_race_args output, ADR-0037). The payload is an untrusted network boundary, so every field is
 -- type-checked and clamped; unknown fields are dropped. Most values are opaque relay (race-blind,
@@ -11298,6 +11748,9 @@ local function sanitize_overrides(raw)
         startMode = (raw.startMode == "f1") and "f1" or nil,
         -- A drag race's seeding (ADR-0067): "random" or "quali"; nil = random. Read only in a drag race.
         seeding = drag.normalize_seeding(raw.seeding),
+        -- A custom track's AI route (ADR-0069): "road" (the road network) or "line" (the driven line); nil =
+        -- the track's own default. Relayed to the owner, who alone routes the AI.
+        trackRoute = (raw.trackRoute == "road" or raw.trackRoute == "line") and raw.trackRoute or nil,
     }
 
     -- car=random composable player-policy axes (ADR-0032 amendment): opaque booleans relayed verbatim to the
@@ -11642,6 +12095,14 @@ local function handle_client_event(player_id, data)
         grid_store.handle_preset_fetch(player_id, decoded.payload)
     elseif decoded.type == grid_store.MSG_PRESET_LIST_REQ then
         grid_store.handle_preset_list_request(player_id, decoded.payload)
+    elseif decoded.type == custom_tracks.MSG_SAVE then
+        custom_tracks.handle_save(player_id, decoded.payload)
+    elseif decoded.type == custom_tracks.MSG_DELETE then
+        custom_tracks.handle_delete(player_id, decoded.payload)
+    elseif decoded.type == custom_tracks.MSG_FETCH then
+        custom_tracks.handle_fetch(player_id, decoded.payload)
+    elseif decoded.type == custom_tracks.MSG_LIST_REQ then
+        custom_tracks.handle_list_request(player_id, decoded.payload)
     elseif decoded.type == cfg.MSG_CAR_LISTS_REQ then
         cfg.handle_car_lists_request(player_id)
     elseif decoded.type == MSG_START_RACE then
@@ -11704,6 +12165,7 @@ local function on_init()
     access.log_startup_state()
     ensure_grids_loaded()
     grid_store.ensure_presets_loaded()
+    custom_tracks.ensure_loaded()
     -- Replay the run log into the derived aggregate. A no-op while statistics are switched off
     -- (ADR-0053): runlog.ensure self-gates, so the log is neither read nor -- via resolve_path's
     -- io.open(path, "a") probe -- created at startup. No call-site condition here on purpose; one gate
