@@ -288,7 +288,7 @@ const MUTATIONS = [
     {
         what: 'the UI build drifts from BUILD_MARKER',
         file: `${APP}/app.vue`,
-        find: "const UI_BUILD = '0.10.0-vueapps-r2/2026-12-04';",
+        find: "const UI_BUILD = '0.10.0-trackeditor-r1/2026-12-04';",
         replace: "const UI_BUILD = '0.10.0-vuebase-r1/2026-11-20';",
         check: assertMountLine,
     },

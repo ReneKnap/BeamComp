@@ -13,7 +13,7 @@ import GridEditor from './GridEditor.vue';
 
 // The UI half of the build proof, the same string as BUILD_MARKER in GE's init.lua. Only the Vue panel writes it, so
 // the mount line also proves the Angular panel is not the one running.
-const UI_BUILD = '0.10.0-vueapps-r2/2026-12-04';
+const UI_BUILD = '0.10.0-trackeditor-r1/2026-12-04';
 
 useAppBoundary({ build: UI_BUILD, report: consoleReporter('grid editor') });
 </script>
