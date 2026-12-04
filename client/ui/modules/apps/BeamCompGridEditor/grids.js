@@ -11,7 +11,7 @@ const MAIN_GRID_NAME = 'MainGrid';
 const EXTRA_GRID_PREFIX = 'NewGrid';
 
 // The divider between this race's grids and the rest of the map's (copy templates).
-const SEPARATOR_LABEL = '— other races (copy) —';
+const SEPARATOR_LABEL = 'other races (copy)';
 
 // The saved-grid list spans several races, and a name is unique only within one race, so an option's value has to
 // address the pair. The key is an opaque token, never split, never rendered; the editor maps it back to

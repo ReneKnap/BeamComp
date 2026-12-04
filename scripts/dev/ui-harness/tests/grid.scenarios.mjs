@@ -913,11 +913,23 @@ export async function runScenario(mount, scenario, { timers }) {
 // What differs by design between the two sides, and nothing else (tested in grid.parity.test.mjs):
 //   * the Vue plan writes one extra line for each of its first presses (`plan first press <n> of <N>, ...`), the
 //     in-game proof of its drag that the task asks for (memory beamng-ui-drag-needs-pointer-events).
+//   * the saved-grid divider reads `other races (copy)`, without the dashes the Angular original framed it with
+//     (owner decision 2026-12-02, no dashes in shipped text). A shorter text fits differently, so the divider's
+//     line keeps its place in the tree and its text, and drops the fitted size and scroll it measured.
 const FIRST_PRESS_LINE = /^beamcomp_init\.note_grid_plan\('first press \d+ of \d+, /;
+const DIVIDER_TEXTS = ['"— other races (copy) —"', '"other races (copy)"'];
+
+function normaliseDivider(line) {
+    if (!DIVIDER_TEXTS.some(text => line.endsWith(text))) {
+        return line;
+    }
+    return `${line.match(/^ */)[0]}divider "other races (copy)"`;
+}
 
 export function normaliseTranscript(transcript) {
     return transcript.map(checkpoint => ({
         ...checkpoint,
+        tree: checkpoint.tree.map(normaliseDivider),
         lua: checkpoint.lua.filter(line => !FIRST_PRESS_LINE.test(line)),
     }));
 }
