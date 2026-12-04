@@ -18,6 +18,7 @@ local checkpoints = require("beamcomp/race/checkpoints")
 local maps = require("beamcomp/race/maps")
 local prefab = require("beamcomp/race/prefab")
 local dragstrip = require("beamcomp/race/dragstrip")
+local customtrack = require("beamcomp/race/customtrack")
 
 local LOG_TAG = "beamcomp.race"
 
@@ -851,15 +852,24 @@ local function race_from_distribution(race_data)
     return race, locator
 end
 
+-- Whether a relayed race definition is a custom track's (ADR-0069), by its canonical id.
+local function relays_custom_track(race_data)
+    return type(race_data) == "table" and type(race_data.locator) == "table"
+        and customtrack.is_custom_id(race_data.locator.id)
+end
+
 -- Resolve a raceStart payload to its parsed race model + locator (ADR-0039): a client with the file
 -- parses locally (unchanged), a file-less client falls back to the host's relayed definition. The flag
 -- above flips the order so the relayed model can become primary. Returns race, locator, reason, relayed --
 -- the last one telling the caller this race was built from the relay, so it knows to make sure the scenery
 -- has been pulled (ADR-0046) without re-parsing anything to find out.
+--
+-- A custom track (ADR-0069) takes the relay first on EVERY client, the issuer included: a client's fetched copy
+-- can be an older revision, the relay is the one the issuer validated. A custom track has no scenery to pull.
 local function resolve_race_for_prepare(payload)
     local has_relayed = type(payload.raceData) == "table"
 
-    if PREFER_RELAYED_RACE_DATA and has_relayed then
+    if (PREFER_RELAYED_RACE_DATA or relays_custom_track(payload.raceData)) and has_relayed then
         local race, locator = race_from_distribution(payload.raceData)
         if race then
             return race, locator, nil, true
@@ -1278,7 +1288,8 @@ function M.needs_track(race_id)
     if type(race_id) ~= "string" or race_id == "" then
         return false
     end
-    if track_cache[race_id] then
+    -- A custom track (ADR-0069) is checkpoints and a start line only: there is no scenery to pull.
+    if track_cache[race_id] or customtrack.is_custom_id(race_id) then
         return false
     end
     return M.resolve_id(race_id) == nil

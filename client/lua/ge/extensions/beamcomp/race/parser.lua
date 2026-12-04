@@ -17,6 +17,7 @@ local M = {}
 
 local quickrace = require("beamcomp/race/quickrace")
 local dragstrip = require("beamcomp/race/dragstrip")
+local customtrack = require("beamcomp/race/customtrack")
 
 local LOG_TAG = "beamcomp.race"
 local RACE_PATH_MODULE = "/lua/ge/extensions/gameplay/race/path"
@@ -270,8 +271,12 @@ end
 -- authored geometry (feature: parse-rally-and-crawl-stages). Quickrace props are the track's nested
 -- barrier prefabs (statics, all clients) plus the track prefab itself as a host-only cone source
 -- (coneFiles, ADR-0025). A drag strip is not a race path at all and has its own builder (race/dragstrip,
--- ADR-0067), which returns the same model. Returns the table, or nil plus a reason string on failure.
+-- ADR-0067), which returns the same model; so does a custom track (race/customtrack, ADR-0069), built from the
+-- record this client fetched from the server. Returns the table, or nil plus a reason string on failure.
 function M.parse(locator)
+    if type(locator) == "table" and locator.format == customtrack.FORMAT then
+        return customtrack.parse(locator)
+    end
     if type(locator) ~= "table" or not locator.raceFile or locator.raceFile == "" then
         return nil, "no race file given"
     end
