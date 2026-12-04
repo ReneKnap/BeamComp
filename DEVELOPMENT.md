@@ -101,17 +101,23 @@ marker when shipping a client-visible fix that needs an in-game re-test.
 
 ## The UI apps
 
-The apps under `client/ui/modules/apps/` are moving from AngularJS to the game's own Vue runtime, one app at a
-time. A Vue app is an `app.vue` next to its `app.json`; while it is there, BeamNG never loads the app's `app.js`
-and `app.html`. The game compiles the `.vue` files when its UI starts, so there is no build step. Each Vue app
-logs which UI build it runs, the same string as `BUILD_MARKER`:
+The four apps under `client/ui/modules/apps/` run on the game's own Vue runtime. A Vue app is an `app.vue` next
+to its `app.json`. The game compiles the `.vue` files when its UI starts, so there is no build step. Each app
+logs which UI build it runs, the same string as `BUILD_MARKER`. The controls window writes the line through GE,
+the race HUD, the grid editor and the setup panel through the UI's console, which `beamng.log` records as well:
 
 ```
 I|GELua.beamcomp_init.beamcomp.ui| controls window: vue app mounted (ui 0.10.0-<item>-r1/<date>, shared <version> from /ui/modules/apps/BeamCompShared)
+I|CEF.MainGEUI#/ui/modules/apps/BeamCompShared/errors.js:58| [beamcomp.ui] setup panel: vue app mounted (ui 0.10.0-<item>-r1/<date>, shared <version> from /ui/modules/apps/BeamCompShared)
 ```
 
+A compile failure shows the game's red box and a `[MOD] Runtime compile error in …` line. One such line, or a
+few, while joining a server and followed by that app's mount line is the game reloading the app while BeamMP
+mounts the mod, not a defect. A compile error with no mount line after it is one.
+
 `scripts/dev/ui-harness/` checks the Vue apps headless through BeamNG's own UI runtime, against the Angular
-originals: `npm ci`, then `npm run check` and `npm test` in that folder. Its README has the details.
+originals, which it reads from git: `npm ci`, then `npm run check` and `npm test` in that folder. Its README has
+the details.
 
 ## Building the download
 
