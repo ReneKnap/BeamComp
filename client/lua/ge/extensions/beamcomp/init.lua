@@ -506,7 +506,7 @@ local disarm_freeze_hold_ve
 
 -- How long a centred message stands before it clears itself, and how long the checkpoint readout does.
 -- Both are in-game tuning knobs -- neither can be judged outside the game -- as are the two CSS tops in
--- BeamCompHud/app.html (--bc-notice-top, --bc-cp-readout-top).
+-- BeamCompHud/RaceHud.vue (--bc-notice-top, --bc-cp-readout-top).
 notice.LIFETIME = 4.0
 notice.READOUT_LIFETIME = 2.0
 

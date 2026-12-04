@@ -136,7 +136,7 @@ drag.HOLD_GAP = 2.0        -- from the return to the queue to the next heat
 
 -- The one place the release version lives. scripts/package.ps1 reads this line to name the download,
 -- so the number a user sees on the zip is the number the server reports back with /beamcomp. Bump it
--- here and nowhere else -- except the three ui/modules/apps/*/app.json, which BeamNG reads directly.
+-- here and nowhere else -- except the four ui/modules/apps/*/app.json, which BeamNG reads directly.
 local PLUGIN_VERSION = "0.10.0"
 local CHAT_COMMAND_RACE = "/race"
 local CHAT_COMMAND_RACEEND = "/raceend"  -- force-finish the race straight to the results screen, no despawn (ADR-0038)
@@ -11093,7 +11093,7 @@ local function handle_grid_delete(player_id, payload)
     -- and, since the echo names no target (ADR-0023 amendment 2026-09-25), the setup panel's -- which
     -- would otherwise keep offering a grid that is gone. UNCONDITIONAL for the writer, unlike the save
     -- and assign echoes: a delete that removed nothing must still un-arm the row the admin clicked, and
-    -- that un-arming is owned by the arriving list (BeamCompGridEditor/app.js rebuildGridOpts). Everybody
+    -- that un-arming is owned by the arriving list (BeamCompGridEditor/editor.js rebuildGridOpts). Everybody
     -- else hears only of a delete that went through (amendment 2026-10-10).
     grid_store.echo_write(grid_store.send_grid_list, player_id, payload.map, "grid delete", outcome)
 end

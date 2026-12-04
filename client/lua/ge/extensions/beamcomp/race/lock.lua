@@ -1385,7 +1385,7 @@ end
 -- space-separated ("insert", "ctrl insert"), which reads as a key on a keyboard once capitalised and
 -- joined with "+". nil for anything unusable, and every caller must treat that as "name no key at all".
 --
--- The Lua half of a pair -- BeamCompSetup/app.js keyLabel() is the JS half and has to stay in step with
+-- The Lua half of a pair -- BeamCompSetup/helpText.js keyLabel() is the JS half and has to stay in step with
 -- this one. Two halves because the two surfaces are fed from different sides: the panel formats a control
 -- the GE push handed it, this formats one before it leaves the client, so that the server never handles a
 -- raw BeamNG control string and needs no formatting rule of its own.
