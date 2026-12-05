@@ -1,0 +1,177 @@
+// The track editor's promises, each broken once in an in-memory copy of the sources (the files on disk are never
+// touched) and caught by a named check: the check first passes on the real sources, then must fail on the mutant with
+// an assertion. vfs.mutate throws when its pattern is absent, so a mutation that changed nothing cannot count as caught.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createVfs } from '../lib/vfs.mjs';
+import { installDom } from '../lib/dom.mjs';
+import {
+    assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertKeyLine, assertMountLine, assertNameVerdict,
+    assertSave, assertSavedList, assertTypingGuard, assertTypingGuardFallback,
+} from './track.checks.mjs';
+
+await installDom();
+
+const APP = '/ui/modules/apps/BeamCompTrackEditor';
+
+const MUTATIONS = [
+    {
+        what: 'a field loses the typing guard',
+        file: `${APP}/SaveSection.vue`,
+        find: '<input v-model="form.saveName" v-typing-guard type="text"',
+        replace: '<input v-model="form.saveName" type="text"',
+        check: assertTypingGuard,
+    },
+    {
+        what: 'the fallback leaves the game keys off behind a field that went away',
+        file: `${APP}/typing.js`,
+        find: '        if (guard.isFocused) {\n            guard.blur();\n        }\n',
+        replace: '',
+        check: assertTypingGuardFallback,
+    },
+    {
+        what: 'the UI build drifts from BUILD_MARKER',
+        file: `${APP}/app.vue`,
+        find: "const UI_BUILD = '0.10.0-trackeditor-r2/2026-12-04';",
+        replace: "const UI_BUILD = '0.10.0-trackeditor-r1/2026-12-04';",
+        check: assertMountLine,
+    },
+    {
+        what: 'a push rewrites a number field the admin is typing in',
+        file: `${APP}/NumberField.vue`,
+        find: 'document.activeElement !== field.value',
+        replace: 'true',
+        check: assertFieldKeepsTyping,
+    },
+    {
+        what: 'a refused number stays on screen because only a moved value re-renders',
+        file: `${APP}/NumberField.vue`,
+        find: "watch([() => props.value, track.state], render, { flush: 'post' });",
+        replace: 'watch(() => props.value, render);',
+        check: assertFieldKeepsTyping,
+    },
+    {
+        what: 'an empty Lua list of problems blocks the save',
+        file: `${APP}/track.js`,
+        find: '        next.problems = asArray(next.problems);\n',
+        replace: '',
+        check: assertSave,
+    },
+    {
+        what: 'an empty Lua track list throws in the list handler',
+        file: `${APP}/track.js`,
+        find: 'tracks.value = asArray(payload && payload.tracks);',
+        replace: 'tracks.value = (payload && payload.tracks) || [];',
+        check: assertSavedList,
+    },
+    {
+        what: 'an answer for another text enables Save',
+        file: `${APP}/track.js`,
+        find: 'return verdict.name === form.saveName.trim() ? verdict : null;',
+        replace: 'return verdict.name === null ? null : verdict;',
+        check: assertNameVerdict,
+    },
+    {
+        what: 'typing a name asks GE nothing',
+        file: `${APP}/SaveSection.vue`,
+        find: ' @input="track.checkName()"',
+        replace: '',
+        check: assertNameVerdict,
+    },
+    {
+        what: 'a seeded name is not judged',
+        file: `${APP}/track.js`,
+        find: '            form.saveName = next.name || \'\';\n            checkName();\n',
+        replace: '            form.saveName = next.name || \'\';\n',
+        check: assertNameVerdict,
+    },
+    {
+        what: 'Save judges the session instead of the field (round 2)',
+        file: `${APP}/track.js`,
+        find: 'return state.value.active && state.value.problems.length === 0 && verdict !== null && !verdict.problem;',
+        replace: 'return state.value.active && state.value.problems.length === 0 && form.saveName.trim() !== \'\' && state.value.name !== \'\';',
+        check: assertNameVerdict,
+    },
+    {
+        what: 'a save over a stored name goes on one click',
+        file: `${APP}/track.js`,
+        find: 'if (exists && armedSave.value !== name) {',
+        replace: 'if (false) {',
+        check: assertSave,
+    },
+    {
+        what: 'the save name keeps the old track after a load',
+        file: `${APP}/track.js`,
+        find: 'next.name !== previous.name',
+        replace: 'false',
+        check: assertSave,
+    },
+    {
+        what: 'a delete goes on one click',
+        file: `${APP}/track.js`,
+        find: '        if (armedDelete.value !== name) {',
+        replace: '        if (false) {',
+        check: assertSavedList,
+    },
+    {
+        what: 'a row that left the list stays armed',
+        file: `${APP}/track.js`,
+        find: '        if (!tracks.value.some(track => track.name === armedDelete.value)) {',
+        replace: '        if (false) {',
+        check: assertSavedList,
+    },
+    {
+        what: 'close throws unsaved changes away on one click',
+        file: `${APP}/track.js`,
+        find: 'if (state.value.active && state.value.dirty && !armedClose.value) {',
+        replace: 'if (false) {',
+        check: assertCloseAndStartOver,
+    },
+    {
+        what: 'the key line names a key the engine switched off',
+        file: `${APP}/keys.js`,
+        find: 'bind.unused !== true && ',
+        replace: '',
+        check: assertKeyLine,
+    },
+    {
+        what: 'a circuit names a finish key',
+        file: `${APP}/PlaceSection.vue`,
+        find: "(what !== 'finish' || state.value.kind === 'sprint')",
+        replace: 'true',
+        check: assertKeyLine,
+    },
+    {
+        what: 'a gate click selects the gate before it',
+        file: `${APP}/GatesSection.vue`,
+        find: '@click="track.selectGate(index + 1)"',
+        replace: '@click="track.selectGate(index)"',
+        check: assertGates,
+    },
+    {
+        what: 'the start can be deleted',
+        file: `${APP}/GatesSection.vue`,
+        find: ":disabled=\"selectedKind() === 'start'\"",
+        replace: ':disabled="false"',
+        check: assertGates,
+    },
+];
+
+function caughtForTheRightReason(mutation) {
+    return error => {
+        if (!(error instanceof assert.AssertionError)) {
+            throw new Error(`"${mutation.what}" failed for another reason: ${error && error.stack}`);
+        }
+        return true;
+    };
+}
+
+for (const mutation of MUTATIONS) {
+    test(`track mutation caught: ${mutation.what}`, async () => {
+        await mutation.check({ vfs: createVfs() });
+        const mutant = createVfs();
+        mutant.mutate(mutation.file, mutation.find, mutation.replace);
+        await assert.rejects(mutation.check({ vfs: mutant }), caughtForTheRightReason(mutation));
+    });
+}

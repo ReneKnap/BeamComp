@@ -7,7 +7,7 @@ import { createWorld } from '../lib/world.mjs';
 import { mountVueApp } from '../lib/vue.mjs';
 import { PAYLOAD } from './controls.scenarios.mjs';
 
-export const MOUNT_LINE = "if beamcomp_init then beamcomp_init.note_controls('vue app mounted (ui 0.10.0-vueapps-r2/2026-12-04, shared vuebase-r1 from /ui/modules/apps/BeamCompShared)') end";
+export const MOUNT_LINE = "if beamcomp_init then beamcomp_init.note_controls('vue app mounted (ui 0.10.0-trackeditor-r2/2026-12-04, shared vuebase-r1 from /ui/modules/apps/BeamCompShared)') end";
 
 // Repair holds keyboard0 insert, Recover holds nothing: one bound chip and one unassigned chip.
 const ONE_KEY = {

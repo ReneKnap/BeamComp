@@ -46,6 +46,9 @@ export const TIPS = {
     resetUiLayout: 'Puts every BeamComp window back to its default size and position.',
     // --- Basics ---
     race: 'The track this race runs on. Pick it first, everything below applies to it.',
+    // --- The track editor's doors (ADR-0069) ---
+    newTrack: 'Open the track editor to build a new race on this map by driving it.',
+    editTrack: 'Open the selected custom track in the track editor.',
     seeding: 'How the bracket is drawn. Random draws the pairings. Qualifying run gives every driver one '
         + 'timed pass alone first, so the fastest meet as late as possible.',
     // The track's own type is knowable here, so it is shown rather than hidden behind a word. When it is not known
@@ -215,6 +218,9 @@ export const TIPS = {
     rosterColorRoll: 'Draw another color.',
     rosterDone: 'Hides this driver\'s settings.',
     aiAdvanced: 'Show the driving values behind the difficulty setting.',
+    // A custom track only (ADR-0069). Named the way the dropdown shows the two routes.
+    trackRoute: 'How the computer drivers find their way on this custom track. Road network: over the roads from '
+        + 'checkpoint to checkpoint. Driven line: along the line recorded when the track was built.',
     // Names the two options the way the dropdown shows them, and says WHEN to pick the second one: the internal words
     // ("the road network") are the engine's, not the player's.
     aiRoute: 'How the computer drivers find their way. "snap (road)" keeps them on the roads. "direct '

@@ -8,7 +8,8 @@
 -- Composes discovery (which races exist) + parser (what each one is) into ready-to-post chat lines for the player
 -- who ran /races and into the option list both panels pick a race from. The server is race-blind (ADR-0005), so the
 -- client owns this: it builds the display lines and ships them back for the server to post verbatim (ADR-0011).
--- Only the current map's races are parsed; races on other maps are counted, not parsed.
+-- Only the current map's races are parsed; races on other maps are counted, not parsed. A custom track (ADR-0069)
+-- is never parsed here: its geometry is on the server, and the facts the lists show came with the server's list.
 
 local M = {}
 
@@ -17,6 +18,7 @@ local parser = require("beamcomp/race/parser")
 local maps = require("beamcomp/race/maps")
 local optsort = require("beamcomp/race/optsort")
 local race_start = require("beamcomp/race/start")
+local customtrack = require("beamcomp/race/customtrack")
 
 local LOG_TAG = "beamcomp.race"
 
@@ -49,6 +51,9 @@ local function source_label(source)
     end
     if source == "crawl" then
         return "crawl"
+    end
+    if source == customtrack.SOURCE then
+        return "custom"
     end
     return "map"
 end
@@ -105,6 +110,24 @@ local function read_facts(locator)
         checkpoints = #race.checkpoints,
         lanes = strip and #strip.lanes or nil,
         length = race_start.route_length(race),
+    }
+end
+
+-- The facts of a custom track (ADR-0069), from its entry in the server's list: the client that saved it computed
+-- them (race/customtrack.lua M.facts). Read on every call and never remembered, so a list that changes a track's
+-- facts shows at the next read; there is no record to invalidate.
+local function custom_facts(locator)
+    local facts = locator.custom or customtrack.listed_facts(nil)
+    local closed = facts.kind == "circuit"
+    return {
+        supported = true,
+        custom = true,
+        mode = closed and "circuit" or "sprint",
+        closed = closed,
+        strip = false,
+        defaultLaps = closed and facts.laps or nil,
+        checkpoints = facts.cp,
+        length = facts.length,
     }
 end
 
@@ -167,7 +190,7 @@ local function facts_for_map(loaded_map)
     end
     local readable = {}
     for _, locator in ipairs(races_on(loaded_map)) do
-        if not read_spawns_into_scene(locator) then
+        if not read_spawns_into_scene(locator) and locator.source ~= customtrack.SOURCE then
             readable[#readable + 1] = locator
         end
     end
@@ -175,8 +198,20 @@ local function facts_for_map(loaded_map)
     return known.by_id
 end
 
+-- The facts the lists show for `locator`: a custom track's from its list entry, every other race's from the map's
+-- record `by_id` (nil when it is not read).
+local function listed_facts(by_id, locator)
+    if locator.source == customtrack.SOURCE then
+        return custom_facts(locator)
+    end
+    return by_id[locator.id]
+end
+
 -- The facts of one race on `loaded_map`, read now if the map's read left it out.
 local function facts_for(loaded_map, locator)
+    if locator.source == customtrack.SOURCE then
+        return custom_facts(locator)
+    end
     local by_id = facts_for_map(loaded_map)
     if not by_id[locator.id] then
         read_missing(loaded_map, {locator})
@@ -262,14 +297,18 @@ local function counted(count, singular, plural)
 end
 
 -- The gray line under a race's name in both panels' race lists: "circuit · 3 laps · 12 cp · 4.2 km/lap",
--- "sprint · 8 cp · 2.7 km", "drag · 2 lanes · 402 m", or "not supported". A circuit's laps are the number the Laps
--- placeholder states (init.lua M.request_race_meta): race_start.resolve_laps with no request, over the same record
--- M.meta_for answers from, so the two cannot disagree. A route too short to measure prints no distance.
+-- "sprint · 8 cp · 2.7 km", "drag · 2 lanes · 402 m", or "not supported"; a custom track's starts with "custom"
+-- (ADR-0069). A circuit's laps are the number the Laps placeholder states (init.lua M.request_race_meta):
+-- race_start.resolve_laps with no request, over the same record M.meta_for answers from, so the two cannot
+-- disagree. A route too short to measure prints no distance.
 local function facts_line(facts)
     if not facts.supported then
         return "not supported"
     end
     local parts = {facts.mode}
+    if facts.custom then
+        parts = {"custom", facts.mode}
+    end
     if facts.mode == "circuit" then
         parts[#parts + 1] = counted(race_start.resolve_laps(nil, facts.defaultLaps), "lap", "laps")
     end
@@ -282,23 +321,30 @@ local function facts_line(facts)
     return table.concat(parts, FACTS_SEPARATOR)
 end
 
--- The facts line of every option in option order, false for a race whose facts are not known: one the list does
+-- (public) The gray facts line of one custom track's locator, for the track editor's list of saved tracks: the
+-- same line both race lists show for it.
+function M.custom_detail(locator)
+    return facts_line(custom_facts(locator))
+end
+
+-- The facts line of every race in `locators` order, false for a race whose facts are not known: one the list does
 -- not read (read_spawns_into_scene) until somebody has read it on its own. Composed on every read rather than
 -- remembered, so a change of the game's units shows at the next panel open without a second parse.
-local function facts_lines(options, loaded_map)
+local function facts_lines(locators, loaded_map)
     local facts = facts_for_map(loaded_map)
     local lines = {}
-    for index, option in ipairs(options) do
-        local race_facts = facts[option.id]
+    for index, locator in ipairs(locators) do
+        local race_facts = listed_facts(facts, locator)
         lines[index] = race_facts and facts_line(race_facts) or false
     end
     return lines
 end
 
--- Put each option's facts line on it as `detail`. All or nothing: when anything here throws, the options go out
--- without a single line, and the panels then show the names alone rather than a guess.
-local function attach_facts(options, loaded_map)
-    local ok, lines = pcall(facts_lines, options, loaded_map)
+-- Put each option's facts line on it as `detail`; `locators` are the races the options were built from, in the
+-- same order. All or nothing: when anything here throws, the options go out without a single line, and the panels
+-- then show the names alone rather than a guess.
+local function attach_facts(options, locators, loaded_map)
+    local ok, lines = pcall(facts_lines, locators, loaded_map)
     if not ok then
         log("W", LOG_TAG, "race list for '" .. tostring(loaded_map) .. "' goes out without its facts: "
             .. tostring(lines))
@@ -339,16 +385,14 @@ local function describe(locator, shortname, deprecated, facts)
     return line
 end
 
--- Build the /races chat lines, given the loaded level id (or nil if undetectable). Returns an array
--- of strings the server posts verbatim. Current-map races are listed with parsed detail; races on
--- other maps are only counted (a race starts only on its own map). With no map context, every race is
--- listed by id without parsing (a parse-all would be heavy and the map filter is unavailable).
---
--- The deprecated quickrace source (ADR-0026) is hidden unless include_deprecated ("all") is set: shown
--- entries then carry a "(deprecated)" marker, and a hidden one on this map is replaced by a count hint
--- so the player learns "all" reveals more. Off-map deprecated races stay out of the count unless "all".
-function M.build(loaded_map, include_deprecated)
-    local races = discovery.list()
+-- The game's races of M.build, custom tracks left out.
+local function build_game_races(loaded_map, include_deprecated)
+    local races = {}
+    for _, locator in ipairs(discovery.list()) do
+        if locator.source ~= customtrack.SOURCE then
+            races[#races + 1] = locator
+        end
+    end
 
     if not loaded_map then
         local visible, hidden = {}, 0
@@ -421,6 +465,36 @@ function M.build(loaded_map, include_deprecated)
     return lines
 end
 
+-- Build the /races chat lines, given the loaded level id (or nil if undetectable). Returns an array
+-- of strings the server posts verbatim. Current-map races are listed with parsed detail; races on
+-- other maps are only counted (a race starts only on its own map). With no map context, every race is
+-- listed by id without parsing (a parse-all would be heavy and the map filter is unavailable).
+--
+-- The deprecated quickrace source (ADR-0026) is hidden unless include_deprecated ("all") is set: shown
+-- entries then carry a "(deprecated)" marker, and a hidden one on this map is replaced by a count hint
+-- so the player learns "all" reveals more. Off-map deprecated races stay out of the count unless "all".
+--
+-- The map's custom tracks (ADR-0069) follow in a block of their own, after everything above, which therefore
+-- reads exactly as it did before they existed.
+function M.build(loaded_map, include_deprecated)
+    local lines = build_game_races(loaded_map, include_deprecated)
+    if loaded_map then
+        local custom = {}
+        for _, locator in ipairs(races_on(loaded_map)) do
+            if locator.source == customtrack.SOURCE then
+                custom[#custom + 1] = locator
+            end
+        end
+        if #custom > 0 then
+            lines[#lines + 1] = string.format("Custom tracks on %s (%d):", loaded_map, #custom)
+            for _, locator in ipairs(custom) do
+                lines[#lines + 1] = describe(locator, nil, false, custom_facts(locator))
+            end
+        end
+    end
+    return lines
+end
+
 -- ===== the panels ===============================================================================================
 
 -- Structured race options for the settings UI (ADR-0037): the startable on-map races as {id, label, strip, detail}
@@ -446,13 +520,17 @@ function M.options(loaded_map, include_deprecated)
     if not loaded_map then
         return {}
     end
-    local here = {}
+    local here, game_races = {}, {}
     for _, locator in ipairs(races_on(loaded_map)) do
         if include_deprecated or not discovery.is_deprecated(locator) then
             here[#here + 1] = locator
+            if locator.source ~= customtrack.SOURCE then
+                game_races[#game_races + 1] = locator
+            end
         end
     end
-    local shortnames = discovery.shortnames(here)
+    -- A custom track carries no shortname: its name is what /race takes (discovery.resolve).
+    local shortnames = discovery.shortnames(game_races)
     local options = {}
     for _, locator in ipairs(here) do
         local label = list_label(locator, shortnames[locator.id])
@@ -461,10 +539,17 @@ function M.options(loaded_map, include_deprecated)
         end
         -- A drag strip (ADR-0067): the panel recommends and preselects Drag on it. Read off the source, so the
         -- recommendation holds even when the strip cannot be parsed.
-        options[#options + 1] = {id = locator.id, label = label,
-            strip = locator.source == "strip" or nil}
+        local option = {id = locator.id, label = label, strip = locator.source == "strip" or nil}
+        -- A custom track (ADR-0069): the setup panel shows its AI route row and its Edit track…, preset to the
+        -- track's own route and greyed for a driven line the track does not have.
+        if locator.source == customtrack.SOURCE then
+            option.custom = true
+            option.aiRoute = locator.custom.aiRoute
+            option.hasLine = locator.custom.hasLine or nil
+        end
+        options[#options + 1] = option
     end
-    attach_facts(options, loaded_map)
+    attach_facts(options, here, loaded_map)
     return optsort.by_display(options, "label", "id")
 end
 

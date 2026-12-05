@@ -74,6 +74,11 @@ function M.resolve_params(config, content_defaults)
             params.skill = content_defaults.skill
         end
     end
+    -- A custom track's route sets how it is followed (ADR-0069): the road network is snapped, the driven line
+    -- followed exactly. Not a difficulty, so whatever the preset; an explicit airoute=snap|direct still wins.
+    if content_defaults.route == "snap" or content_defaults.route == "direct" then
+        params.route = content_defaults.route
+    end
     -- Explicit ai*= overrides win per parameter.
     local overrides = config.params or {}
     if overrides.aggr ~= nil then
@@ -698,8 +703,13 @@ local function resolve_waypoint_names(route)
     end
     local positions_complete = graph_nodes ~= nil
     for _, point in ipairs(route) do
-        local p = point.pos
-        local ok, n1 = pcall(map.findClosestRoad, vec3(p.x, p.y, p.z))
+        -- A point that names its own road node (a custom track's road route, M.road_route) is that node: no snap,
+        -- so none of the endpoint mix-ups described above.
+        local ok, n1 = true, point.node
+        if type(n1) ~= "string" or not (graph_nodes and graph_nodes[n1]) then
+            local p = point.pos
+            ok, n1 = pcall(map.findClosestRoad, vec3(p.x, p.y, p.z))
+        end
         if ok and type(n1) == "string" and n1 ~= "" and names[#names] ~= n1 then
             names[#names + 1] = n1
             local node = graph_nodes and graph_nodes[n1]
@@ -1129,6 +1139,132 @@ local function install_custom_race_map(nodes, closed)
     end
     log("I", LOG_TAG, string.format("installed custom race map: %d node(s)", #nodes))
     return true
+end
+
+-- ===== the road route of a custom track (ADR-0069) ==============================================
+--
+-- A custom track is checkpoints only: no authored race line. Its "road network" route is built here, on the
+-- owner (and on the issuer for the pre-flight check): every gate is snapped to the road it lies on, and each
+-- gate is joined to the next by the shortest road path between them, closed back to the first gate on a loop.
+-- The path's nodes become the route points the existing `snap` variant drives, each naming its own node so
+-- nothing is snapped twice (resolve_waypoint_names). One namespace table: a single top-level local.
+local road = {}
+
+-- One drive target per this many metres of road. Dense navgraph nodes (5 to 30 m apart) would keep less armed
+-- route than the speed planner looks ahead (the window header above), and the AI would lift at every block seam;
+-- a shortest path between two targets this close is the road between them, so thinning loses nothing. Every
+-- gate's own node is kept whatever the spacing.
+road.SPACING = 30.0
+
+-- How far beyond the road's own half-width a gate may stand and still count as on that road.
+road.REACH_MARGIN = 15.0
+
+-- How a gate is named in a sentence: "the start", "CP 3", "the finish".
+function road.label(gate)
+    if gate.name == "start" or gate.name == "finish" then
+        return "the " .. gate.name
+    end
+    return tostring(gate.name)
+end
+
+-- The road node a gate's route passes through, or nil plus why it has none: the end of the gate's road that lies
+-- AHEAD of the gate along its heading, so the path into the next gate runs through this one. The road is the one
+-- best aligned with the gate (map.findBestRoad), else the closest.
+function road.node_of(gate, nodes)
+    local p = gate.pos
+    local position = vec3(p.x, p.y, p.z)
+    local normal = gate.normal
+    local direction = normal and vec3(normal.x, normal.y, 0) or nil
+    local ok, first_name, second_name, distance
+    if direction and type(map.findBestRoad) == "function" then
+        ok, first_name, second_name, distance = pcall(map.findBestRoad, position, direction)
+    else
+        ok, first_name, second_name, distance = pcall(map.findClosestRoad, position)
+    end
+    local first = ok and type(first_name) == "string" and nodes[first_name] or nil
+    if not first then
+        return nil, "has no road near it"
+    end
+    local second = type(second_name) == "string" and nodes[second_name] or nil
+    local reach = math.max(first.radius or 0, second and second.radius or 0) + road.REACH_MARGIN
+    if type(distance) == "number" and distance > reach then
+        return nil, string.format("is %.0f m from the nearest road", distance)
+    end
+    if not second or not direction then
+        return first_name
+    end
+    local ahead_first = (first.pos.x - p.x) * direction.x + (first.pos.y - p.y) * direction.y
+    local ahead_second = (second.pos.x - p.x) * direction.x + (second.pos.y - p.y) * direction.y
+    return ahead_second > ahead_first and second_name or first_name
+end
+
+local function node_distance(a, b)
+    local dx, dy, dz = a.x - b.x, a.y - b.y, a.z - b.z
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+-- (public) A custom track's AI route over the map's roads. `gates` are the race's checkpoints in its direction
+-- (CP0 first), `closed` whether the track is a loop. Returns the route points {pos, radius, node}, or nil plus one
+-- sentence per gate off the roads and per pair of gates no road joins.
+function M.road_route(gates, closed)
+    if type(map) ~= "table" or type(map.getPath) ~= "function" or type(map.getMap) ~= "function"
+        or type(map.findClosestRoad) ~= "function" then
+        return nil, {"this game has no road network functions"}
+    end
+    local ok, graph = pcall(map.getMap)
+    local nodes = ok and type(graph) == "table" and graph.nodes or nil
+    if type(nodes) ~= "table" or next(nodes) == nil then
+        return nil, {"this map has no road network"}
+    end
+    local stops, labels, problems = {}, {}, {}
+    for i, gate in ipairs(gates) do
+        local name, reason = road.node_of(gate, nodes)
+        labels[i] = road.label(gate)
+        stops[i] = name
+        if not name then
+            problems[#problems + 1] = labels[i] .. " " .. reason
+        end
+    end
+    if #problems > 0 or #stops == 0 then
+        return nil, #problems > 0 and problems or {"the track has no gates"}
+    end
+    if closed and #stops > 1 then
+        stops[#stops + 1] = stops[1]
+        labels[#labels + 1] = labels[1]
+    end
+
+    local path, is_gate_node = {stops[1]}, {true}
+    for i = 2, #stops do
+        local from, to = stops[i - 1], stops[i]
+        if from ~= to then
+            local path_ok, leg = pcall(map.getPath, from, to)
+            if not path_ok or type(leg) ~= "table" or #leg < 2 then
+                problems[#problems + 1] = "no road leads from " .. labels[i - 1] .. " to " .. labels[i]
+            else
+                for j = 2, #leg do
+                    path[#path + 1] = leg[j]
+                end
+            end
+        end
+        is_gate_node[#path] = true
+    end
+    if #problems > 0 then
+        return nil, problems
+    end
+
+    local points, since = {}, 0
+    for i, name in ipairs(path) do
+        local node = nodes[name]
+        if i > 1 then
+            since = since + node_distance(nodes[path[i - 1]].pos, node.pos)
+        end
+        if i == 1 or i == #path or is_gate_node[i] or since >= road.SPACING then
+            points[#points + 1] = {pos = {x = node.pos.x, y = node.pos.y, z = node.pos.z},
+                radius = node.radius, node = name}
+            since = 0
+        end
+    end
+    return points, {}
 end
 
 -- Restore the real navgraph after a race that installed a custom race map (ADR-0036 Step-3b): map.reset()

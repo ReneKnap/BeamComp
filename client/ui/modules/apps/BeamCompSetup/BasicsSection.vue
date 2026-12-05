@@ -11,6 +11,11 @@
                 :selected="form.race"
                 @pick="value => panel.pick('race', value)"
             />
+            <!-- The track editor's doors (ADR-0069), small like the grid row's Edit…: a new track always, the selected
+                 one when it is a custom track. GE says whether it has the editor (trackEditor), so an older GE shows
+                 neither. -->
+            <button v-if="panel.data.trackEditor" v-bc-tip="() => panel.tip('newTrack')" class="bc-refresh" @click="panel.openTrackEditor(false)">New…</button>
+            <button v-if="panel.data.trackEditor && panel.customRace()" v-bc-tip="() => panel.tip('editTrack')" class="bc-refresh" @click="panel.openTrackEditor(true)">Edit…</button>
         </div>
         <!-- Drag (ADR-0067) is a Mode beside Sprint and Circuit on every race; a strip recommends it. -->
         <div v-bc-tip="() => panel.tip('mode')" class="bc-row">

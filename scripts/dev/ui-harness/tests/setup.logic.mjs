@@ -232,10 +232,18 @@ function tipContexts() {
     return contexts;
 }
 
+// Help texts of controls added after the port, each for a feature of its own (ADR-0069). The original never had them:
+// they are held by the two-way key check and the copy rules (setup.track.test.mjs) instead.
+export const ADDED_TIPS = ['editTrack', 'newTrack', 'trackRoute'];
+
 export async function assertTipsMatch({ vfs } = {}) {
     const port = await portedLogic(vfs);
     const original = originalLogic();
-    assert.deepEqual(Object.keys(port.TIPS).sort(), Object.keys(original.TIPS).sort(), 'the same keys');
+    const portedKeys = Object.keys(port.TIPS).filter(key => !ADDED_TIPS.includes(key));
+    assert.deepEqual(portedKeys.sort(), Object.keys(original.TIPS).sort(), 'the same keys');
+    for (const key of ADDED_TIPS) {
+        assert.equal(typeof port.TIPS[key], 'string', `the added help text ${key}`);
+    }
     const contexts = tipContexts();
     for (const key of Object.keys(original.TIPS)) {
         const before = original.TIPS[key];

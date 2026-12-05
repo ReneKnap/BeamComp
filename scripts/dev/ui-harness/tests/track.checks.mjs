@@ -1,0 +1,456 @@
+// Checks of the Vue track editor (ADR-0069). The app has no Angular original, so there is no parity: each promise the
+// panel makes is a plain function here, run by track.test.mjs against the real files and by track.mutations.test.mjs
+// against changed copies (where it must fail). Each takes `{ vfs }` and mounts its own panel.
+
+import assert from 'node:assert/strict';
+import { createWorld } from '../lib/world.mjs';
+import { createVfs } from '../lib/vfs.mjs';
+import { mountVueApp } from '../lib/vue.mjs';
+import { APP, BINDINGS, idleState, trackList, trackState } from './track.fixtures.mjs';
+
+export const UI_BUILD = '0.10.0-trackeditor-r2/2026-12-04';
+export const MOUNT_LINE = `[beamcomp.ui] track editor: vue app mounted (ui ${UI_BUILD}, shared vuebase-r1 from /ui/modules/apps/BeamCompShared)`;
+export const GUARD_LINE = "[beamcomp.ui] track editor: fields pause the game keys through the game's vBngTextInput directive";
+
+// What a mount asks for: GE's session and list, and the engine's key bindings.
+const MOUNT_CALLS = ['beamcomp_init.request_track_data()', 'extensions.core_input_bindings.notifyUI("beamcomp track editor")'];
+
+// ----- Driving the panel --------------------------------------------------------------------------------------------
+
+// Mount with the CEF console captured: consoleReporter writes there, and BeamNG copies it into beamng.log. A hook that
+// threw fails the check unless it says it expects one (`allowThrows`): the guard keeps the panel standing, so a throw
+// is otherwise easy to miss, and everything after it in that handler was skipped.
+async function withPanel({ world = createWorld(), vfs = createVfs(), allowThrows = false } = {}, body) {
+    const lines = [];
+    const original = console.info;
+    console.info = (...args) => lines.push(args.join(' '));
+    let app = null;
+    try {
+        app = await mountVueApp(APP, { world, vfs });
+        await body({ app, world, lines });
+        if (!allowThrows) {
+            assert.deepEqual(lines.filter(line => line.includes('threw')), [], 'no hook threw');
+        }
+    } finally {
+        if (app) {
+            await app.unmount();
+        }
+        console.info = original;
+    }
+}
+
+function textOf(element) {
+    return element.textContent.replace(/\s+/g, ' ').trim();
+}
+
+function buttonsNamed(app, caption) {
+    return app.queryAll('button').filter(button => textOf(button) === caption);
+}
+
+function button(app, caption) {
+    const found = buttonsNamed(app, caption);
+    assert.equal(found.length, 1, `one button "${caption}"`);
+    return found[0];
+}
+
+async function press(app, element) {
+    element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    await app.settle();
+}
+
+async function pressButton(app, caption) {
+    await press(app, button(app, caption));
+}
+
+// The field of the `index`-th row whose label span reads `label`.
+function rowField(app, label, index = 0) {
+    const rows = app.queryAll('.bc-row').filter(row => {
+        const span = row.querySelector(':scope > span');
+        return span && textOf(span) === label;
+    });
+    assert.ok(rows[index], `row "${label}" #${index}`);
+    const input = rows[index].querySelector('input');
+    assert.ok(input, `a field in "${label}"`);
+    return input;
+}
+
+// Typing a value, then leaving the field: the input event a keystroke fires, then the change event.
+async function commit(app, input, value) {
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await app.settle();
+}
+
+// Every GE call since `mark`, without the bindings refresh the panel sends on its own.
+function sentSince(world, mark) {
+    return world.lua.slice(mark);
+}
+
+async function openSession(app, state = trackState(), list = trackList()) {
+    await app.emit('BeamCompTrackList', list);
+    await app.emit('BeamCompTrackState', state);
+}
+
+// GE's answer to track_check_name, as init.lua M.track_check_name pushes it: the text it judged and the rule it
+// breaks, if any. The rule itself is Lua's (customtrack.name_problem); the panel only shows it.
+async function judge(app, name, problem = undefined) {
+    await app.emit('BeamCompTrackName', problem === undefined ? { name } : { name, problem });
+}
+
+// The rule named under the Save field, or ''.
+function problemUnderName(app) {
+    const line = app.query('.bc-name-problem');
+    return line ? textOf(line) : '';
+}
+
+// ----- The shell ----------------------------------------------------------------------------------------------------
+
+export async function assertMountLine({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ world, lines }) => {
+        assert.deepEqual(lines, [GUARD_LINE, MOUNT_LINE]);
+        assert.deepEqual(world.lua, MOUNT_CALLS);
+    });
+}
+
+// A payload that throws while the panel reads it: the guard keeps it off the game's bus, says so once, and the panel
+// stays standing and listening.
+export async function assertHookGuard({ vfs } = {}) {
+    await withPanel({ vfs, allowThrows: true }, async ({ app, lines }) => {
+        await openSession(app);
+        const poisoned = { ...trackState(), get course() { throw new Error('poisoned payload'); } };
+        await app.emit('BeamCompTrackState', poisoned);
+        await app.emit('BeamCompTrackState', poisoned);
+        assert.deepEqual(lines.filter(line => line.includes('threw')),
+            ['[beamcomp.ui] track editor: hook BeamCompTrackState threw: Error: poisoned payload']);
+        assert.ok(app.texts().includes('Track Editor'), 'the panel is still there');
+        await app.emit('BeamCompTrackState', trackState({ name: 'Other' }));
+        assert.equal(rowField(app, 'Name').value, 'Other', 'and still listening');
+    });
+}
+
+// Every field carries the game's typing guard: the new track's name with no session; with one, the laps, the width of
+// the next gates, the five knobs and the name the track is saved under.
+export async function assertTypingGuard({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await app.emit('BeamCompTrackState', idleState());
+        assert.equal(app.queryAll('input').length, 1, 'the new track name');
+        await openSession(app);
+        const fields = app.queryAll('input');
+        assert.equal(fields.length, 8, 'laps, width, five knobs, name');
+        const live = (world.textInput || []).filter(entry => entry.startsWith('mounted')).length
+            - (world.textInput || []).filter(entry => entry.startsWith('unmounted')).length;
+        assert.equal(live, fields.length, 'one guard per field');
+        world.textInput.length = 0;
+        const name = rowField(app, 'Name');
+        name.focus();
+        name.blur();
+        assert.deepEqual(world.textInput, ['focus text', 'blur text']);
+    });
+}
+
+// Without a usable game directive the fields send setCEFTyping themselves, and the line says why.
+export async function assertTypingGuardFallback({ vfs } = {}) {
+    const world = createWorld();
+    world.components.set('vBngTextInput', { mounted() {} });
+    await withPanel({ world, vfs }, async ({ app, lines }) => {
+        assert.equal(lines[0], '[beamcomp.ui] track editor: fields pause the game keys through the built-in fallback (vBngTextInput has no beforeUnmount hook)');
+        await openSession(app);
+        const mark = world.lua.length;
+        const along = rowField(app, 'Along');
+        along.focus();
+        along.blur();
+        along.focus();
+        await app.emit('BeamCompTrackState', trackState({ selected: null, knobs: undefined }));
+        assert.deepEqual(sentSince(world, mark), ['setCEFTyping(true)', 'setCEFTyping(false)', 'setCEFTyping(true)', 'setCEFTyping(false)'],
+            'focus, blur, focus, and the field going away with the selection');
+    });
+}
+
+// ----- Building -----------------------------------------------------------------------------------------------------
+
+// The new-track form: the typed name (trimmed) and the picked kind go to GE.
+export async function assertNewTrack({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await app.emit('BeamCompTrackState', idleState());
+        await commit(app, rowField(app, 'Name'), '  Hillclimb ');
+        await pressButton(app, 'Sprint');
+        const mark = world.lua.length;
+        await pressButton(app, 'New track');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_new('Hillclimb', 'sprint')"]);
+    });
+}
+
+// Placing from the car: the start always, a checkpoint once there is a start, the finish on a sprint only.
+export async function assertPlacing({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await openSession(app, trackState({ hasStart: false, course: [], selected: null, knobs: undefined }));
+        assert.ok(button(app, 'Checkpoint here').disabled, 'no checkpoint before the start');
+        assert.equal(buttonsNamed(app, 'Set finish').length, 0, 'a circuit has no finish of its own');
+        let mark = world.lua.length;
+        await pressButton(app, 'Set start');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_place('start')"]);
+        await app.emit('BeamCompTrackState', trackState({ kind: 'sprint' }));
+        mark = world.lua.length;
+        await pressButton(app, 'Checkpoint here');
+        await pressButton(app, 'Set finish');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_place('checkpoint')", "beamcomp_init.track_place('finish')"]);
+        mark = world.lua.length;
+        await pressButton(app, 'Keys…');
+        await pressButton(app, 'Stop');
+        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_open_keys()', 'beamcomp_init.track_stop_recording()']);
+        assert.ok(app.texts().includes('Recording the driven line: 14 points'));
+    });
+}
+
+// The line under the buttons names the keyboard key of each placement key, never one the engine switched off, and a
+// circuit's finish not at all.
+export async function assertKeyLine({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app }) => {
+        await openSession(app);
+        assert.ok(app.texts().includes('No keys bound yet.'));
+        await app.emit('InputBindingsChanged', BINDINGS);
+        assert.ok(app.texts().includes('Keys: start Ctrl+K, checkpoint K'), app.texts().join(' | '));
+        await app.emit('BeamCompTrackState', trackState({ kind: 'sprint' }));
+        assert.ok(app.texts().includes('Keys: start Ctrl+K, checkpoint K'), 'a finish key the engine switched off');
+        const finishOn = JSON.parse(JSON.stringify(BINDINGS));
+        delete finishOn.bindings[0].contents.bindings[2].unused;
+        await app.emit('InputBindingsChanged', finishOn);
+        assert.ok(app.texts().includes('Keys: start Ctrl+K, checkpoint K, finish L'));
+        await app.emit('BeamCompTrackState', trackState());
+        assert.ok(app.texts().includes('Keys: start Ctrl+K, checkpoint K'), 'a circuit names no finish key');
+        await app.emit('BeamCompTrackState', trackState({ keys: false }));
+        assert.ok(app.texts().includes('The keys are not available. Use the buttons.'));
+    });
+}
+
+// The gates: a click selects (GE counts from 1), previous / next step, a stepper moves the value GE last pushed, a typed
+// number applies on leaving the field, the start cannot be deleted.
+export async function assertGates({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await openSession(app);
+        const chips = app.queryAll('.bc-gate');
+        assert.deepEqual(chips.map(textOf), ['Start', 'CP 1', 'CP 2']);
+        assert.deepEqual(chips.map(chip => chip.classList.contains('sel')), [false, true, false]);
+        let mark = world.lua.length;
+        await press(app, chips[2]);
+        await press(app, app.queryAll('.bc-gate-nav button')[0]);
+        await press(app, app.queryAll('.bc-gate-nav button')[1]);
+        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_select(3)', 'beamcomp_init.track_step(-1)', 'beamcomp_init.track_step(1)']);
+        mark = world.lua.length;
+        const alongRow = rowField(app, 'Along').closest('.bc-row');
+        await press(app, [...alongRow.querySelectorAll('button')].find(element => textOf(element) === '+1'));
+        await press(app, [...alongRow.querySelectorAll('button')].find(element => textOf(element) === '−'));
+        await commit(app, rowField(app, 'Turn'), '-35');
+        await commit(app, rowField(app, 'Width', 1), 'wide');
+        assert.deepEqual(sentSince(world, mark), [
+            "beamcomp_init.track_knob('along', 2.5)",
+            "beamcomp_init.track_knob('along', 1.4)",
+            "beamcomp_init.track_knob('turn', -35)",
+        ], 'an unreadable number sends nothing');
+        assert.equal(rowField(app, 'Width', 1).value, '12', 'and shows the pushed value again');
+        assert.ok(!button(app, 'Delete').disabled);
+        await app.emit('BeamCompTrackState', trackState({ selected: 1 }));
+        assert.ok(button(app, 'Delete').disabled, 'the start cannot be deleted');
+        mark = world.lua.length;
+        await pressButton(app, 'Add after');
+        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_insert_gate()']);
+    });
+}
+
+// A number field is never rewritten while the admin types in it: a push in between (the line is recorded twice a
+// second) would throw the typed text away. A field without the focus follows every push.
+export async function assertFieldKeepsTyping({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await openSession(app);
+        const along = rowField(app, 'Along');
+        const across = rowField(app, 'Across');
+        assert.equal(along.value, '1.5');
+        along.focus();
+        along.value = '7';
+        along.dispatchEvent(new Event('input', { bubbles: true }));
+        await app.emit('BeamCompTrackState', trackState({ knobs: { along: 3, across: 4, height: 0, turn: 10, width: 12 } }));
+        assert.equal(along.value, '7', 'the typed text stays');
+        assert.equal(across.value, '4', 'the other field follows the push');
+        const mark = world.lua.length;
+        along.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        along.dispatchEvent(new Event('change', { bubbles: true }));
+        await app.settle();
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_knob('along', 7)"]);
+        assert.notEqual(document.activeElement, along, 'Enter left the field');
+        await app.emit('BeamCompTrackState', trackState({ knobs: { along: 3, across: 4, height: 0, turn: 10, width: 12 } }));
+        assert.equal(along.value, '3', "a push that keeps the value (GE refused the number) shows GE's value again");
+    });
+}
+
+// The track's own settings, each applied as it is changed. A driven line is offered as the default only once there is
+// one.
+export async function assertSettings({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await openSession(app, trackState({ hasLine: false, linePoints: 0, recording: false }));
+        assert.ok(button(app, 'Driven line').disabled, 'no line, no driven line');
+        const mark = world.lua.length;
+        await commit(app, rowField(app, 'Laps'), '5');
+        await pressButton(app, 'Sprint');
+        await pressButton(app, 'Road network');
+        assert.deepEqual(sentSince(world, mark), [
+            "beamcomp_init.track_meta('laps', '5')",
+            "beamcomp_init.track_meta('kind', 'sprint')",
+            "beamcomp_init.track_meta('aiRoute', 'road')",
+        ]);
+        await app.emit('BeamCompTrackState', trackState({ kind: 'sprint' }));
+        assert.throws(() => rowField(app, 'Laps'), assert.AssertionError, 'a sprint has no laps');
+        assert.ok(!button(app, 'Driven line').disabled);
+    });
+}
+
+// ----- Saving and the saved list ------------------------------------------------------------------------------------
+
+// Save is refused while GE names a problem, goes on one click under a new name, and asks twice over a stored one
+// (case does not count, as on the server).
+export async function assertSave({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await openSession(app, trackState({ problems: ['Set the start.'] }));
+        await judge(app, 'Loop');
+        assert.ok(app.texts().includes('Set the start.'));
+        assert.ok(button(app, 'Save').disabled, 'a problem blocks the save');
+        await app.emit('BeamCompTrackState', trackState({ problems: {} }));
+        assert.ok(!button(app, 'Save').disabled, 'an empty Lua list is no problem');
+        const saveName = rowField(app, 'Name');
+        assert.equal(saveName.value, 'Loop', 'the session name seeds the save name');
+        await commit(app, saveName, 'Typed');
+        await app.emit('BeamCompTrackState', trackState({ problems: [] }));
+        assert.equal(saveName.value, 'Typed', 'a push that keeps the session name keeps what the admin typed');
+        await app.emit('BeamCompTrackState', trackState({ name: 'Hill' }));
+        assert.equal(saveName.value, 'Hill', 'a load reseeds it');
+        await commit(app, saveName, 'Brand');
+        await judge(app, 'Brand');
+        let mark = world.lua.length;
+        await pressButton(app, 'Save');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_save('Brand', '')"]);
+        await commit(app, saveName, 'hill');
+        await judge(app, 'hill');
+        mark = world.lua.length;
+        await pressButton(app, 'Save');
+        assert.deepEqual(sentSince(world, mark), [], 'a stored name asks first');
+        await pressButton(app, "Replace 'hill'?");
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_save('hill', '1')"]);
+        assert.equal(buttonsNamed(app, 'Save').length, 1, 'and disarms');
+        await app.emit('BeamCompTrackState', trackState({ result: { op: 'save', name: 'hill', ok: false, reason: 'the tracks file could not be written' } }));
+        assert.ok(app.texts().includes('Not saved: the tracks file could not be written.'));
+        await app.emit('BeamCompTrackState', trackState({ dirty: false, savedName: 'Loop', result: { op: 'save', name: 'Loop', ok: true } }));
+        assert.ok(app.texts().includes("Saved as 'Loop'."));
+    });
+}
+
+// The name a save uses is the one in the Save field, and GE judges it (round 2: after New with an empty name the
+// session's empty name was judged instead, so "Give the track a name." stood whatever the owner typed). An answer
+// counts only for the very text the field holds; a seeded name (New, a load) is judged like a typed one.
+export async function assertNameVerdict({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await app.emit('BeamCompTrackList', trackList());
+        await app.emit('BeamCompTrackState', idleState());
+        let mark = world.lua.length;
+        await pressButton(app, 'New track');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_new('', 'circuit')"], 'New with an empty name');
+        // GE: the session under the empty name, driven: the start, four checkpoints, the line closed, no course problem.
+        mark = world.lua.length;
+        await app.emit('BeamCompTrackState', trackState({ name: '', recording: false, linePoints: 54, problems: [] }));
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_check_name('')"], 'the seeded empty name is judged');
+        await judge(app, '', 'Give the track a name.');
+        assert.ok(button(app, 'Save').disabled);
+        assert.equal(problemUnderName(app), 'Give the track a name.');
+        const field = rowField(app, 'Name');
+        mark = world.lua.length;
+        await commit(app, field, ' Hirochi1 ');
+        assert.ok(sentSince(world, mark).includes("beamcomp_init.track_check_name('Hirochi1')"), 'typing asks GE');
+        assert.ok(button(app, 'Save').disabled, 'nothing is enabled before GE answered for this text');
+        await judge(app, '', 'Give the track a name.');
+        assert.ok(button(app, 'Save').disabled, 'an answer for another text counts for nothing');
+        assert.equal(problemUnderName(app), '', 'and names no rule under this one');
+        await judge(app, 'Hirochi1');
+        assert.ok(!button(app, 'Save').disabled, 'a valid typed name enables Save at once');
+        mark = world.lua.length;
+        await pressButton(app, 'Save');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_save('Hirochi1', '')"]);
+        const rule = 'A track name has up to 32 letters, digits, hyphens and underscores, and no spaces.';
+        await commit(app, field, 'my track');
+        await judge(app, 'my track', rule);
+        assert.ok(button(app, 'Save').disabled);
+        assert.equal(problemUnderName(app), rule, 'an invalid name names the rule under the field');
+        mark = world.lua.length;
+        await app.emit('BeamCompTrackState', trackState({ name: 'Hill', savedName: 'Hill', dirty: false }));
+        assert.equal(field.value, 'Hill', 'a load sets the field');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_check_name('Hill')"], 'and has it judged');
+    });
+}
+
+// The jump into the grid editor needs a saved track without unsaved changes.
+export async function assertToGrid({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await openSession(app);
+        assert.ok(button(app, 'Build grid…').disabled, 'never saved');
+        await app.emit('BeamCompTrackState', trackState({ savedName: 'Loop', dirty: true }));
+        assert.ok(button(app, 'Build grid…').disabled, 'unsaved changes');
+        await app.emit('BeamCompTrackState', trackState({ savedName: 'Loop', dirty: false }));
+        const mark = world.lua.length;
+        await pressButton(app, 'Build grid…');
+        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_to_grid()']);
+    });
+}
+
+// A row opens its track (twice over unsaved changes), its delete always asks twice, and a list that no longer holds
+// the armed row disarms it.
+export async function assertSavedList({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await app.emit('BeamCompTrackState', idleState());
+        assert.ok(app.texts().includes("Asking the server for this map's tracks."));
+        await app.emit('BeamCompTrackList', { tracks: {}, known: true });
+        assert.ok(app.texts().includes('No track is saved on this map yet.'), 'an empty Lua list is an empty list');
+        await app.emit('BeamCompTrackList', trackList());
+        const rows = () => app.queryAll('.bc-track-main');
+        assert.deepEqual(rows().map(row => textOf(row.querySelector('.bc-track-name'))), ['Hill', 'Loop']);
+        let mark = world.lua.length;
+        await press(app, rows()[0]);
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_load('Hill')"], 'one click without a session');
+        await app.emit('BeamCompTrackState', trackState());
+        mark = world.lua.length;
+        await press(app, rows()[0]);
+        assert.deepEqual(sentSince(world, mark), [], 'unsaved changes ask first');
+        assert.ok(app.texts().includes('replace?'));
+        await press(app, rows()[0]);
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_load('Hill')"]);
+        mark = world.lua.length;
+        await press(app, app.queryAll('.bc-track-del')[1]);
+        assert.deepEqual(sentSince(world, mark), [], 'a delete asks first');
+        assert.equal(textOf(app.queryAll('.bc-track-del')[1]), 'delete with grids?', 'and says the grids go too');
+        await app.emit('BeamCompTrackList', trackList(['Hill']));
+        await app.emit('BeamCompTrackList', trackList(['Hill', 'Loop']));
+        assert.equal(textOf(app.queryAll('.bc-track-del')[1]), '×', 'a row that left the list is no longer armed');
+        await press(app, app.queryAll('.bc-track-del')[1]);
+        await press(app, app.queryAll('.bc-track-del')[1]);
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_delete('Loop')"]);
+        await app.emit('BeamCompTrackState', trackState({ result: { op: 'delete', name: 'Loop', ok: true } }));
+        assert.ok(app.texts().includes("Deleted 'Loop' and its grids."));
+    });
+}
+
+// Close and New track lose unsaved changes, so over unsaved changes each asks twice; without, one click.
+export async function assertCloseAndStartOver({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await openSession(app);
+        let mark = world.lua.length;
+        await pressButton(app, 'Close');
+        assert.deepEqual(sentSince(world, mark), [], 'unsaved changes ask first');
+        await pressButton(app, 'Unsaved changes. Close anyway?');
+        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.close_track_editor()']);
+        mark = world.lua.length;
+        await pressButton(app, 'New track');
+        await pressButton(app, 'Unsaved changes. New track anyway?');
+        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_clear()']);
+        await app.emit('BeamCompTrackState', trackState({ dirty: false }));
+        mark = world.lua.length;
+        await pressButton(app, 'Close');
+        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.close_track_editor()'], 'nothing to lose, one click');
+    });
+}

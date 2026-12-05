@@ -13,7 +13,7 @@
   half, so a download carries its own terms, setup instructions and command list.
 
   Runtime data the plugin writes into the server folder (named grids, saved
-  presets, the per-run records log) is copied out before the folder is wiped and
+  presets, custom tracks, the per-run records log) is copied out before the folder is wiped and
   put back afterwards, so a redeploy never resets it to the empty repo seed. The
   operator's hand-written car lists (beamcomp.carlists.ini) are kept the same way.
 
@@ -193,6 +193,16 @@ try {
         Copy-Item -LiteralPath $presetsTarget -Destination $presetsBackup -Force
     }
 
+    # beamcomp.tracks.json is the same class of runtime data: the custom tracks admins built in the track editor
+    # (ADR-0069). Preserve it identically. The repo ships no seed for it, so a fresh target simply gets none and
+    # the plugin creates the file on the first save.
+    $tracksTarget = Join-Path $serverOut 'beamcomp.tracks.json'
+    $tracksBackup = $null
+    if (Test-Path -LiteralPath $tracksTarget) {
+        $tracksBackup = Join-Path ([System.IO.Path]::GetTempPath()) ("beamcomp_tracks_" + [Guid]::NewGuid().ToString('N') + ".json")
+        Copy-Item -LiteralPath $tracksTarget -Destination $tracksBackup -Force
+    }
+
     # beamcomp.carlists.ini is the operator's own car lists (ADR-0066), written by hand on the server. Unlike
     # the three files above the plugin never writes it, but the repo ships a comments-only template of it, and
     # the server copy below would put that template over the operator's lists on every deploy. Preserve an
@@ -230,6 +240,12 @@ try {
         Copy-Item -LiteralPath $presetsBackup -Destination $presetsTarget -Force
         Remove-Item -LiteralPath $presetsBackup -Force
         Write-Host "  preserved existing beamcomp.presets.json (saved race-setup presets kept)"
+    }
+
+    if ($null -ne $tracksBackup) {
+        Copy-Item -LiteralPath $tracksBackup -Destination $tracksTarget -Force
+        Remove-Item -LiteralPath $tracksBackup -Force
+        Write-Host "  preserved existing beamcomp.tracks.json (custom tracks kept)"
     }
 
     if ($null -ne $carListsBackup) {

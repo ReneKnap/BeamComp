@@ -107,6 +107,14 @@ M.carlist = {}
 M.dragrun = require("beamcomp/race/dragrun")
 M.dragworld = require("beamcomp/race/dragworld")
 M.drag = {}
+-- Custom tracks and their editor (ADR-0069): race/customtrack.lua is the format plus this session's fetched
+-- records, race/trackeditor.lua the editing session (plain tables), race/discovery.lua the race source they join,
+-- and M.tracks below (after the grid editor block) the glue that places from the car, draws, records the driven
+-- line, talks to the server and routes the AI. Table fields for the same reason as the ones above.
+M.customtrack = require("beamcomp/race/customtrack")
+M.trackeditor = require("beamcomp/race/trackeditor")
+M.discovery = require("beamcomp/race/discovery")
+M.tracks = {}
 
 -- ===== namespace tables (the 200-local ceiling, see the header) ==========================
 -- Each of these costs exactly ONE top-level local no matter how many functions it carries, which is
@@ -263,7 +271,7 @@ local DASH_REFRESH_SETTLE = 0.75
 -- beammp-client-mod-cache-stale). Bump when shipping a client-visible fix that needs an in-game re-test.
 -- A release build carries its version; a test build between releases appends what it adds
 -- (0.10.0-<item>-r1), so the log names the build being tested.
-local BUILD_MARKER = "0.10.0-vueapps-r2/2026-12-04"
+local BUILD_MARKER = "0.10.0-trackeditor-r2/2026-12-04"
 
 -- Speed (m/s) at or below which a car counts as STOPPED. One number, deliberately shared by the only two
 -- questions in this mod that ask it, so the two can never drift apart (user decision 2026-09-03, "dann ist
@@ -379,6 +387,9 @@ M.state = {
     grid_seed_race = nil,     -- a race to pre-select when the grid-editor panel opens (carried from /raceui's "Grid bearbeiten" cross-open); consumed by push_grid_data
     grid_seed_direction = nil,  -- the direction the race setup runs the carried race in, from the same Edit... press: {race = <canonical id>, direction = "forward"|"reverse"}, or nil (ADR-0037 amendment 2026-10-11). A panel New or Load on THAT race starts in it, and the editor shows a line while its own direction differs. Set by setup.carry_direction, cleared wherever grid_seed_race is (the /gridui open, Close) and nowhere else. Does NOT survive a GE Lua reload (ADR-0052) and need not: the reload also ends the edit session, and nil means "nothing carried" -- Forward and no line, exactly the editor before this field existed
     grid_active_name = nil,   -- the saved name of the grid currently being edited (set on save/load, nil for a fresh unsaved grid); reflected to the panel so a reopen restores the overwrite/assign target
+    grid_editor_open = false,  -- the grid editor app is meant to be on the layout: set where it is shown (/gridui, Edit..., the track editor's jump), cleared by its Close and a race start. Read by the track editor, which never stands beside it (ADR-0069), and by the custom track list's refresh of its race list. False after a GE Lua reload (ADR-0052): the next open sets it again
+    track_editor_open = false,  -- the track editor app is meant to be on the layout (ADR-0069): set by M.tracks.open, cleared by its Close, a race start, the jump into the grid editor and leaving the level. False after a GE Lua reload, which also ends the edit session (race/trackeditor.lua is rebuilt), so the two cannot disagree for long
+    setup_aside = nil,        -- "grid" or "track": the race-setup panel was open and stepped aside for that editor (setup.step_aside), and comes back when the editor's way out says so (setup.editor_left). nil when the panel is not waiting for any editor. Lost on a GE Lua reload, which also sweeps every BeamComp app off the layouts, so nothing is left for it to bring back
     grid_load_anchor = nil,   -- the race to re-anchor a saved grid onto when loading it (the panel's selected race); grid params are relative to a start line, so a grid can be edited against any race
     grid_edit_prop_names = nil,  -- names of the static-scenery prefabs spawned as a positioning reference during a grid edit (lobby only; cleared with the session). Distinct lifecycle from the race's prop_names
     grid_edit_checkpoints = nil,  -- the active direction's checkpoints in traversal order, CP0 first ({index, pos, normal, radius} each), drawn immediate-mode during a grid edit -- CP0 red, CP1 yellow, the rest grey -- so the grid can be placed against the start line and the route seen from the free camera
@@ -758,7 +769,15 @@ local function handle_race_start(payload)
         M.state.grid_edit_prop_names = nil
         M.state.grid_edit_checkpoints = nil
         M.uilayout.remove("beamCompGridEditor")
+        M.state.grid_editor_open = false
+    elseif M.state.grid_editor_open then
+        -- An open panel without a session goes too: the race-setup panel it stood in for comes back through the
+        -- race exit below, and the two never stand in the corner together.
+        M.uilayout.remove("beamCompGridEditor")
+        M.state.grid_editor_open = false
     end
+    -- And the track editor (ADR-0069): its gates are drawn and its keys place gates, neither belongs in a race.
+    M.tracks.close_for_race()
     -- ...and the camera that followed the edit gets no old pose back, which would fight the race placement;
     -- if it is still free from our jump, it goes into the car instead (ADR-0063). Outside the branch above
     -- on purpose -- a remembered camera can outlive its session (M.clear_grid_editor alone leaves it
@@ -841,14 +860,17 @@ local function handle_race_start(payload)
     -- setup-confirm-grid-stale-hint). Here, before the spawn below: the panel hears the answer before
     -- the staging phase that shows it.
     setup.note_race_start(payload)
+    -- A custom track's AI route (ADR-0069), owner only: the road network between its gates or its driven line,
+    -- attached to the race before anything drives it.
+    M.tracks.route_ai(payload, race)
 
     -- Backstop for the scenery pull (ADR-0046): we are racing off the host's relayed definition -- so we
     -- do NOT have this track -- and have no scenery for it. Either the prefetch probe never reached us or
     -- its answer is still in flight. Ask (again): the server serves it from its cache, and
     -- handle_track_data spawns the props the moment they land, still inside the frozen pre-race phases. A
     -- duplicate request is harmless (the server dedupes on its waiting set), and a client that has the
-    -- track never gets here at all.
-    if race.relayed and #(race.prefabFiles or {}) == 0 then
+    -- track never gets here at all. A custom track is raced from the relay everywhere and has no scenery.
+    if race.relayed and #(race.prefabFiles or {}) == 0 and not M.customtrack.is_custom_id(race.raceId) then
         send_to_server("trackNeed", {raceId = race.raceId})
     end
     M.state.marker_warned = false
@@ -2174,7 +2196,11 @@ end
 -- includes the deprecated quickrace source in the listing; otherwise it is hidden with a count hint.
 local function handle_list_races(payload)
     local include_deprecated = type(payload) == "table" and payload.all == true
-    send_to_server("raceList", {lines = racelist.build(maps.current(), include_deprecated)})
+    -- The map's custom tracks (ADR-0069) are listed too, so the answer waits for the server's list of them when
+    -- this client has not heard it yet (at most M.tracks.LIST_WAIT, then it lists what it knows).
+    M.tracks.after_list(function()
+        send_to_server("raceList", {lines = racelist.build(maps.current(), include_deprecated)})
+    end, "races")
 end
 
 -- Answer the server's listVehicles request (/cars, ADR-0032): the vehicle-blind server (ADR-0005)
@@ -4005,7 +4031,14 @@ end
 -- verdict back. The server starts on ok, or posts our reason to the issuing admin on a refusal. The
 -- nonce is echoed so the server can match the reply to its in-flight check.
 local function handle_validate_race(payload)
+    -- A custom track (ADR-0069) is resolved from the server's list and parsed from its fetched record: when either
+    -- is missing here the verdict waits for it, and this handler runs again when it lands.
+    if M.tracks.defer_validation(payload) then
+        return
+    end
     local result = race_start.validate(payload)
+    -- Whether the AI of this race have a route on a custom track: the reason they have none, or nil.
+    local no_ai = result.ok and M.tracks.preflight_ai(payload, result) or nil
     -- Footprints of the cars this race has already pinned (ADR-0051 round 2), resolved from the tokens
     -- the server relayed. Answering here is the earliest possible moment: it lands BEFORE the server
     -- assigns slots, so a bus fixed by car= or pre-picked for an AI reserves its space in the very first
@@ -4101,6 +4134,9 @@ local function handle_validate_race(payload)
         -- relayed like `reason` above -- it is what lets the server name the car in chat without ever
         -- reading hostCar.model (vehicle-blind, ADR-0005).
         hostCarName = host_car_name,
+        -- A custom track the AI have no route on (ADR-0069): the sentence saying why. The server then starts the
+        -- race without AI and posts it to the issuer. nil on every other race.
+        noAi = no_ai,
     })
     -- This check is how a race request of ours is tied to the race it becomes: the setup panel's
     -- Confirm, or something else this client asked for in the meantime (feature
@@ -4608,6 +4644,63 @@ function M.close_setup()
     setup.clear()
 end
 
+-- ===== the race-setup panel steps aside for an editor =============================================
+-- The grid editor and the track editor stand in the panel's corner (A UI app's frame catches the mouse), so
+-- while one of them is open the panel is off the screen, and it comes back when the editor is left, if it was
+-- open before (owner, 2026-12-04). Each editor's ways out are one table: the grid editor's EXITS in
+-- race/gridcam.lua, the track editor's M.tracks.EXITS below. A way out names itself, the table says what the
+-- panel does, so a new way out cannot forget the panel. The way back is the /raceui path, never around it:
+-- M.open_race_setup asks the server, whose setupOpen comes through the admin check with fresh lists, and the
+-- panel restores its form from the session blob as on every open.
+
+-- What an editor's way out does with a panel that stepped aside for it.
+setup.PANEL_BACK = "back"       -- it comes back
+setup.PANEL_STAY = "stay"       -- it stays aside: the editor's own app is still on screen
+setup.PANEL_FORGET = "forget"   -- it stays closed (the session is over)
+-- Any other value is the editor that takes it over ("grid" or "track"): it stays aside until THAT one is left.
+
+-- An editor opens. A panel on screen steps aside for it; a panel already aside for the other editor is handed on.
+function setup.step_aside(editor)
+    local aside = M.state.setup_aside
+    if aside then
+        if aside ~= editor then
+            M.state.setup_aside = editor
+            log("I", "beamcomp.ui", "race-setup panel stays aside: the " .. editor .. " editor takes over from the "
+                .. aside .. " editor")
+        end
+        return
+    end
+    if not M.state.setup_open then
+        return
+    end
+    M.close_setup()
+    M.state.setup_aside = editor
+    log("I", "beamcomp.ui", "race-setup panel steps aside for the " .. editor .. " editor")
+end
+
+-- `editor` was left by its way out `exit`, whose row says `decision`. Acts only on a panel that stepped aside for
+-- this very editor.
+function setup.editor_left(decision, editor, exit)
+    if M.state.setup_aside ~= editor or decision == setup.PANEL_STAY then
+        return
+    end
+    if decision ~= setup.PANEL_BACK and decision ~= setup.PANEL_FORGET then
+        M.state.setup_aside = decision
+        log("I", "beamcomp.ui", "race-setup panel stays aside: the " .. editor .. " editor hands it to the "
+            .. tostring(decision) .. " editor (" .. tostring(exit) .. ")")
+        return
+    end
+    M.state.setup_aside = nil
+    if decision == setup.PANEL_FORGET then
+        log("I", "beamcomp.ui", "race-setup panel stays closed: the " .. editor .. " editor was left ("
+            .. tostring(exit) .. ")")
+        return
+    end
+    log("I", "beamcomp.ui", "race-setup panel comes back: the " .. editor .. " editor was left (" .. tostring(exit)
+        .. "), asking the server to open it")
+    M.open_race_setup()
+end
+
 -- Surface grid-editor feedback both as a toast (visible while in-game) and in the log (visible in the
 -- console where the command was typed). `kind` is a toastr type ("info"/"warning").
 local function editor_feedback(msg, kind)
@@ -4788,6 +4881,10 @@ local function handle_grid_data(payload)
         editor_feedback("no saved grid '" .. tostring(name) .. "' for " .. tostring(race), "warning")
         return
     end
+    -- A custom track's start line comes from its record on the server (ADR-0069): fetched first when it is not here.
+    if M.tracks.defer_for_record(M.state.grid_load_anchor or payload.race, function() handle_grid_data(payload) end) then
+        return
+    end
     local anchor_race = M.state.grid_load_anchor
     M.state.grid_load_anchor = nil
     local ok, result = grideditor.open({
@@ -4959,9 +5056,12 @@ end
 -- drivable car models (built locally since the server is race/vehicle-blind, ADR-0005), plus an async
 -- request for the map's saved grids (routed back by handle_grid_list). Static enums (modes, order,
 -- presets, airoute) live in the panel template; config lists load per model on demand. Used both when the
--- panel opens and when it pulls/refreshes itself.
-local function push_setup_data(include_deprecated)
+-- panel opens and when it pulls/refreshes itself. `races_only` sends the dataset again without asking the server for
+-- anything: the custom track list changed (ADR-0069), and the race list with it.
+local function push_setup_data(include_deprecated, races_only)
     local map = maps.current()
+    -- The panel's own "incl. deprecated" state, for a push it did not ask for (M.tracks.refresh_race_lists).
+    setup.include_deprecated = include_deprecated
     guihooks.trigger("BeamCompSetupData", {
         -- Each race carries its facts line (mode, laps, checkpoints, length), read for the whole map on the first
         -- panel open and remembered until the map changes (racelist.options).
@@ -4997,7 +5097,13 @@ local function push_setup_data(include_deprecated)
         -- not a local preference, so it rides the dataset the panel already pulls on link. Unknown reads
         -- as on, exactly as the policy itself does.
         showDriverNames = M.state.show_driver_names ~= false,
+        -- This GE has the track editor (ADR-0069): the panel shows New track… / Edit track… beside the race.
+        -- Absent from an older GE, and then the panel shows no button that would call nothing.
+        trackEditor = true,
     })
+    if races_only then
+        return
+    end
     -- The driver NAME list for the panel's roster name picker (ADR-0048): sourced from the mod-bundled
     -- driver file (the single pool source), so it is complete on the first push with no server round-trip.
     -- The panel picks names from this instead of free typing.
@@ -5005,6 +5111,8 @@ local function push_setup_data(include_deprecated)
     setup.request_list("gridListReq", map, "setup")
     -- Fetch the map's saved presets too (ADR-0037 amendment), routed back to the panel by handle_preset_list.
     setup.request_list("presetListReq", map)
+    -- And its custom tracks (ADR-0069): they join the race list when the server's list arrives.
+    M.tracks.request_list("setup")
 end
 
 -- Open the race-setup panel on the relayed setupOpen (ADR-0037): push the current dataset (refreshes an
@@ -5040,6 +5148,8 @@ local function handle_setup_open(payload)
     setup.push_lock()
     -- Remember this (server-authorized) open, so a UI reload that drops the app can be recovered once.
     setup.arm()
+    -- The panel is on screen again, whoever asked: it no longer waits for an editor to be left.
+    M.state.setup_aside = nil
     -- Auto-minimize the final standings card so the opening panel has a clear view. Only visible in the
     -- finished phase (the snapshot gates it), so this is inert otherwise; manual restore via
     -- M.toggle_results_min and the per-race reset (driving-phase start) stay the counter-force.
@@ -5812,15 +5922,21 @@ end
 -- Build the grid-editor panel's option dataset and push it to the app (ADR-0037 amendment): every race on
 -- the current map (deprecated included -- a grid can be authored for any race) and the race to pre-seed
 -- (carried from the race-setup panel's cross-open), plus an async request for the map's saved grids (routed
--- back to the panel by handle_grid_list). Used on open and on the panel's own pull/refresh.
-local function push_grid_data()
+-- back to the panel by handle_grid_list). Used on open and on the panel's own pull/refresh. `races_only` sends the
+-- race list again and nothing else: the custom track list changed (ADR-0069).
+local function push_grid_data(races_only)
     local map = maps.current()
     guihooks.trigger("BeamCompGridData", {
         -- The same list, facts lines included, as the race-setup panel's (push_setup_data).
         races = racelist.options(map, true),
         seedRace = M.state.grid_seed_race,
     })
+    if races_only then
+        return
+    end
     setup.request_list("gridListReq", map, "gridui")
+    -- The map's custom tracks are races to build a grid for too (ADR-0069).
+    M.tracks.request_list("gridui")
     -- Reflect the live edit session too, so a reopened panel (its Angular scope is fresh) restores the
     -- active grid's knobs, direction and overwrite/assign target rather than showing a blank form.
     push_grid_state()
@@ -5830,6 +5946,11 @@ end
 -- so clear any stale seed, push the dataset, and make the app visible. A freshly-added app links after this
 -- push, so the panel also pulls on link via request_grid_data -- together they cover every timing.
 local function handle_grid_setup_open(_payload)
+    -- The two editors never stand at once (ADR-0069): a track editor with unsaved changes keeps the screen.
+    if not M.tracks.yield_to_grid_editor() then
+        return
+    end
+    setup.step_aside("grid")
     M.state.grid_seed_race = nil
     -- Only the setup panel's Edit... carries a direction, so a /gridui typed directly carries none.
     M.state.grid_seed_direction = nil
@@ -5838,6 +5959,7 @@ local function handle_grid_setup_open(_payload)
     -- console) -- its props are otherwise only spawned when the session begins.
     refresh_grid_edit_scene()
     M.uilayout.ensure_visible("beamCompGridEditor")
+    M.state.grid_editor_open = true
 end
 
 -- Pull the grid-editor dataset on demand (UI -> GE): the panel calls this once, on link -- it covers the
@@ -5856,17 +5978,26 @@ end
 -- session start on that race; a session already running is not switched, only the push below lets its
 -- line follow the new reference.
 function M.open_grid_editor_with_race(race, direction)
+    if not M.tracks.yield_to_grid_editor() then
+        return
+    end
+    setup.step_aside("grid")
     M.state.grid_seed_race = (type(race) == "string" and race ~= "") and race or nil
     setup.carry_direction(M.state.grid_seed_race, direction)
     push_grid_data()
     refresh_grid_edit_scene()
     M.uilayout.ensure_visible("beamCompGridEditor")
+    M.state.grid_editor_open = true
 end
 
 -- Start a fresh grid for `race` from the track's generated default (UI -> GE) and reflect the new session.
 function M.grid_open_new(race)
     if type(race) ~= "string" or race == "" then
         editor_feedback("pick a race first", "warning")
+        return
+    end
+    -- A custom track's start line comes from its record on the server (ADR-0069): fetched first when it is not here.
+    if M.tracks.defer_for_record(race, function() M.grid_open_new(race) end) then
         return
     end
     local ok, reason = grideditor.start_fresh(race)
@@ -5935,6 +6066,9 @@ end
 -- Switch the edited block to forward/reverse (UI -> GE) and reflect; a race with no reverse geometry warns.
 -- The reference scene (props + first checkpoint) is direction-specific, so refresh it too.
 function M.grid_set_direction(direction)
+    if M.tracks.defer_for_record(grideditor.state.race, function() M.grid_set_direction(direction) end) then
+        return
+    end
     local ok, reason = grideditor.set_direction(direction)
     if not ok then
         editor_feedback(tostring(reason), "warning")
@@ -6040,14 +6174,17 @@ end
 -- A grid you want to keep across a close must be Saved first: there is no reopen-restore. (The old
 -- "keep the session alive on close" behaviour was reversed 2026-07-23, folding the standalone Clear
 -- button's teardown into Close/New/Load.)
-function M.close_grid_editor()
+function M.close_grid_editor(exit)
     M.state.grid_seed_race = nil
     M.state.grid_seed_direction = nil
     -- Reuse the full teardown primitive (session + name + props + checkpoint + reflect); no duplication.
     M.clear_grid_editor()
-    -- The end of the visit: the camera goes back to where it was before the first jump (ADR-0063).
-    M.gridcam.leave("close")
+    -- The end of the visit: the camera goes back to where it was before the first jump (ADR-0063), and the
+    -- exit's row decides about a race-setup panel that stepped aside. The panel's Close passes nothing ("close");
+    -- the track editor opening over the grid editor passes "to_track".
+    M.gridcam.leave(exit or "close")
     M.uilayout.remove("beamCompGridEditor")
+    M.state.grid_editor_open = false
 end
 
 -- Clear the grid-editor session (GE): end editing, drop the preview pillars + reference props, and reflect
@@ -6060,6 +6197,803 @@ function M.clear_grid_editor()
     M.state.grid_active_name = nil
     refresh_grid_edit_scene()
     push_grid_state()
+end
+
+-- ===== the track editor and custom tracks (ADR-0069) =============================================
+-- A race admin builds a track on the current map by driving it: the start, the checkpoints and the finish are
+-- dropped from the car (the panel's buttons or three BeamMP keybinds), tuned with knobs, drawn with debugDrawer
+-- and saved on the server. The session itself is race/trackeditor.lua; everything here is what touches the
+-- engine, the UI and the server. Every function is a field on M.tracks (or a public M.track_* the panel calls):
+-- init.lua sits near LuaJIT's 200-local ceiling.
+--
+-- The server's list of the map's tracks (names and facts, never geometry) feeds the race source
+-- (race/discovery.lua). A track's record is fetched by whoever needs its geometry: the editor on load, the issuer
+-- at validation, the grid editor when it anchors a custom race. Whatever waits for the list or for a record waits
+-- a bounded time and then goes on with what it has.
+
+M.tracks.LOG_TAG = "beamcomp.track"
+M.tracks.LIST_WAIT = 2.0    -- seconds an answer waits for the server's list of the map's tracks
+M.tracks.FETCH_WAIT = 2.5   -- seconds an action waits for a track's record
+M.tracks.KEY_REPEAT = 0.15  -- a second press of the same key within this is the same press (a stale listener)
+M.tracks.PUSH_EVERY = 0.5   -- seconds between panel pushes while the driven line is recorded
+
+-- The three placement keys, registered with BeamMP's keybind API (MPKeybindsGE): proper actions under Options >
+-- Controls > BeamMP that exist only while connected to a BeamComp server. No default key: any default collides
+-- with somebody's binding. The controls window (/keys) lists them for race admins; BeamCompControls/bindings.js
+-- carries the same three action names.
+M.tracks.KEYS = {
+    {action = "beamcompTrackStart", what = "start", title = "BeamComp track: set start",
+        desc = "Track editor: puts the start line at your car."},
+    {action = "beamcompTrackCheckpoint", what = "checkpoint", title = "BeamComp track: checkpoint here",
+        desc = "Track editor: puts a checkpoint at your car."},
+    {action = "beamcompTrackFinish", what = "finish", title = "BeamComp track: set finish",
+        desc = "Track editor: puts the finish at your car."},
+}
+
+-- Every way out of the track editor, and what each does with a race-setup panel that stepped aside for it
+-- (setup.step_aside). The whole answer in one place, like the grid editor's EXITS (race/gridcam.lua): a call site
+-- only names itself through M.tracks.leave, and an exit missing here logs an error and leaves the panel closed.
+M.tracks.EXITS = {
+    close = setup.PANEL_BACK,        -- the editor's Close
+    -- A race start leaves an open race-setup panel standing, so a panel that stepped aside comes back for it.
+    race = setup.PANEL_BACK,
+    to_grid = "grid",                -- Build grid… and a grid editor opened over a clean session: it takes over
+    level = setup.PANEL_FORGET,      -- leaving the level ends the session
+}
+
+M.tracks.list_waiters = {}   -- {fn, deadline}: answers waiting for the list of the map's tracks
+M.tracks.list_asked = false  -- a list request is out and unanswered
+M.tracks.fetching = {}       -- race id -> {callbacks, deadline}: actions waiting for a track's record
+M.tracks.keys_registered = 0
+M.tracks.key_pressed = {}    -- what -> os.clockhp() of its last press
+M.tracks.push_wait = 0
+M.tracks.last_result = nil   -- the server's answer to this client's last save or delete, for the panel
+
+-- Ask the server for the current map's tracks. `target` names who asked, for the log line.
+function M.tracks.request_list(target)
+    local map = maps.current()
+    if not map then
+        return
+    end
+    M.tracks.list_asked = true
+    setup.request_list("customTrackListReq", map, target)
+end
+
+-- Run `fn` once the server's list of the current map's tracks is known: now when it is, else when it arrives or
+-- after LIST_WAIT with what is known then, so a server that never answers cannot hold anything up for good.
+function M.tracks.after_list(fn, why)
+    local map = maps.current()
+    if not map or M.discovery.custom_known(map) then
+        fn()
+        return
+    end
+    M.tracks.list_waiters[#M.tracks.list_waiters + 1] = {fn = fn, deadline = os.clockhp() + M.tracks.LIST_WAIT}
+    if not M.tracks.list_asked then
+        M.tracks.request_list(why)
+    end
+end
+
+-- Run every action waiting for the list. Each is guarded: one that throws costs only itself.
+function M.tracks.run_list_waiters()
+    local waiters = M.tracks.list_waiters
+    M.tracks.list_waiters = {}
+    for _, waiter in ipairs(waiters) do
+        local ok, err = pcall(waiter.fn)
+        if not ok then
+            log("E", M.tracks.LOG_TAG, "an action waiting for the track list failed: " .. tostring(err))
+        end
+    end
+end
+
+-- Ask the server for one track's record. `target` comes back with it.
+function M.tracks.fetch(name, target)
+    local map = maps.current()
+    if not map then
+        return false
+    end
+    log("I", LOG_TAG, string.format("requesting customTrackFetch: track '%s' of map %s, target %s", name,
+        setup.map_text(map), target))
+    send_to_server("customTrackFetch", {map = map, name = name, target = target})
+    return true
+end
+
+-- Run `fn(true)` once `locator`'s record is in this session's cache, `fn(false)` when it does not come.
+function M.tracks.with_record(locator, fn)
+    if M.customtrack.cached(locator.id, locator.rev) then
+        fn(true)
+        return
+    end
+    local waiting = M.tracks.fetching[locator.id]
+    if not waiting then
+        waiting = {callbacks = {}, deadline = os.clockhp() + M.tracks.FETCH_WAIT}
+        M.tracks.fetching[locator.id] = waiting
+        M.tracks.fetch(locator.displayName, "need")
+    end
+    waiting.callbacks[#waiting.callbacks + 1] = fn
+end
+
+-- Release everything waiting for `race_id`'s record.
+function M.tracks.release(race_id, ok)
+    local waiting = M.tracks.fetching[race_id]
+    M.tracks.fetching[race_id] = nil
+    for _, callback in ipairs(waiting and waiting.callbacks or {}) do
+        local called, err = pcall(callback, ok)
+        if not called then
+            log("E", M.tracks.LOG_TAG, "an action waiting for track '" .. race_id .. "' failed: " .. tostring(err))
+        end
+    end
+end
+
+-- Whether `race_name` names a custom track whose record is not here: then it is fetched, `retry` runs once it
+-- lands, and the caller stops. A record that never comes says so instead.
+function M.tracks.defer_for_record(race_name, retry)
+    local map = maps.current()
+    if type(race_name) ~= "string" or race_name == "" or not map then
+        return false
+    end
+    local locator = M.discovery.resolve(race_name, map, true)
+    if not locator or locator.source ~= M.customtrack.SOURCE or M.customtrack.cached(locator.id, locator.rev) then
+        return false
+    end
+    M.tracks.with_record(locator, function(ok)
+        if ok then
+            retry()
+        else
+            editor_feedback("could not load track '" .. locator.displayName .. "' from the server", "warning")
+        end
+    end)
+    return true
+end
+
+-- The pre-flight check of a custom race waits for the list and the record (ADR-0019, ADR-0069): true when it does,
+-- and handle_validate_race runs again when they land. Each wait happens at most once per request, and both are
+-- bounded, so the verdict always goes out inside the server's validation window.
+function M.tracks.defer_validation(payload)
+    if type(payload) ~= "table" or type(payload.race) ~= "string" then
+        return false
+    end
+    local map = maps.current()
+    if not map then
+        return false
+    end
+    if not payload.bcListAsked and not M.discovery.custom_known(map) then
+        payload.bcListAsked = true
+        log("I", M.tracks.LOG_TAG, "validateRace for '" .. payload.race .. "' waits for this map's track list")
+        M.tracks.after_list(function() handle_validate_race(payload) end, "validate")
+        return true
+    end
+    if payload.bcTrackAsked then
+        return false
+    end
+    local locator = M.discovery.resolve(payload.race, map, payload.all == true)
+    if not locator or locator.source ~= M.customtrack.SOURCE or M.customtrack.cached(locator.id, locator.rev) then
+        return false
+    end
+    payload.bcTrackAsked = true
+    log("I", M.tracks.LOG_TAG, "validateRace for '" .. locator.id .. "' waits for the track's record")
+    M.tracks.with_record(locator, function() handle_validate_race(payload) end)
+    return true
+end
+
+-- The custom track list of the map arrived: the race source, the cache of fetched records and every open list.
+function M.tracks.handle_list(payload)
+    local tracks = type(payload) == "table" and type(payload.tracks) == "table" and payload.tracks or {}
+    if not setup.accept_list("customTrackList", payload, #tracks) then
+        return
+    end
+    local map = type(payload.map) == "string" and payload.map or maps.current()
+    if not map then
+        return
+    end
+    M.tracks.list_asked = false
+    local locators, changed = M.discovery.set_custom(map, tracks)
+    M.customtrack.prune(map, locators)
+    if changed then
+        M.tracks.refresh_race_lists()
+    end
+    M.tracks.push_list()
+    M.tracks.run_list_waiters()
+end
+
+-- Send the race lists of the open panels again: they show custom tracks. Only to a panel that stands, so a list
+-- arriving at a join never makes the first read of the map's races happen behind nobody's back.
+function M.tracks.refresh_race_lists()
+    if M.state.setup_open then
+        push_setup_data(setup.include_deprecated == true, true)
+    end
+    if M.state.grid_editor_open then
+        push_grid_data(true)
+    end
+end
+
+-- One track's record arrived. It goes into the session cache, opens in the editor when the editor asked, and
+-- releases whatever waited for it. A record for another map is dropped.
+function M.tracks.handle_data(payload)
+    if type(payload) ~= "table" or type(payload.name) ~= "string" then
+        return
+    end
+    local here = maps.current()
+    if payload.map ~= here then
+        log("W", LOG_TAG, string.format("customTrackData for track '%s' of map %s: DROPPED, this client is on map %s",
+            payload.name, setup.map_text(payload.map), setup.map_text(here)))
+        return
+    end
+    local race_id = M.customtrack.id(here, payload.name)
+    local found = payload.found == true and type(payload.track) == "table"
+    if found then
+        M.customtrack.store(race_id, payload.track)
+        local encodable, encoded = pcall(jsonEncode, payload.track)
+        log("I", LOG_TAG, string.format("customTrackData for track '%s' (rev %s, %s B), target %s: received",
+            payload.name, tostring(payload.track.rev), encodable and tostring(#encoded) or "?",
+            tostring(payload.target or "none")))
+    else
+        log("W", LOG_TAG, "customTrackData: track '" .. payload.name .. "' is not on the server")
+    end
+    if payload.target == "editor" then
+        M.tracks.open_record(payload.name, found and payload.track or nil)
+    end
+    M.tracks.release(race_id, found)
+end
+
+-- The editor asked for a record: open it as the session.
+function M.tracks.open_record(name, record)
+    if not record then
+        notice.say("Track '" .. name .. "' is not on the server any more.", "warning")
+        M.tracks.push_state()
+        return
+    end
+    local ok, reason = M.trackeditor.open(maps.current(), name, record)
+    if not ok then
+        notice.say("Track '" .. name .. "' cannot be opened: " .. tostring(reason), "warning")
+    else
+        log("I", M.tracks.LOG_TAG, "editing track '" .. name .. "'")
+    end
+    M.tracks.push_state()
+end
+
+-- The server's answer to this client's save or delete.
+function M.tracks.handle_result(payload)
+    if type(payload) ~= "table" then
+        return
+    end
+    if payload.op == "save" and payload.ok and type(payload.name) == "string" then
+        M.trackeditor.mark_saved(payload.name)
+    end
+    M.tracks.last_result = {op = payload.op, name = payload.name, ok = payload.ok == true, reason = payload.reason}
+    log("I", M.tracks.LOG_TAG, string.format("track %s of '%s': %s", tostring(payload.op), tostring(payload.name),
+        payload.ok and "done" or ("refused, " .. tostring(payload.reason))))
+    M.tracks.push_state()
+end
+
+-- ----- the editor on screen -----------------------------------------------------------------------------------
+
+-- Whether a race is on for this client: the editor opens only in the lobby.
+function M.tracks.race_is_on()
+    return M.state.race ~= nil or (M.state.phase ~= nil and M.state.phase ~= "lobby")
+end
+
+-- Open the track editor (/trackui, the setup panel's New track… and Edit track…). `race_id` names a custom track to
+-- load, nil keeps the session as it is. Refused during a race, with a line saying why.
+function M.tracks.open(race_id)
+    if M.tracks.race_is_on() then
+        notice.say("The track editor opens between races only.", "warning")
+        log("I", M.tracks.LOG_TAG, "track editor not opened: a race is on (phase " .. tostring(M.state.phase) .. ")")
+        return
+    end
+    if M.state.grid_editor_open or grideditor.state.active then
+        M.close_grid_editor("to_track")
+    end
+    setup.step_aside("track")
+    M.state.track_editor_open = true
+    M.uilayout.ensure_visible("beamCompTrackEditor")
+    M.tracks.request_list("trackui")
+    -- Edit track… loads the asked track, but never over unsaved changes: the editor's own list asks twice before
+    -- that, and this door cannot ask. The session that stands is shown instead, with a line when it is another one.
+    local name = M.customtrack.name_of(race_id)
+    local editor = M.trackeditor.state
+    if name and editor.active and editor.dirty then
+        if editor.name ~= name then
+            notice.say("The track editor has unsaved changes. Save or close them before opening another track.",
+                "warning")
+        end
+        name = nil
+    elseif name and editor.active and editor.saved_name == name then
+        name = nil
+    end
+    if name then
+        M.tracks.fetch(name, "editor")
+    end
+    log("I", M.tracks.LOG_TAG, "track editor opened" .. (name and (" on track '" .. name .. "'") or ""))
+    M.tracks.push_state()
+end
+
+-- The ONE way out of the editor: its session ends, its app goes, and M.tracks.EXITS says what a race-setup panel
+-- that stepped aside for it does.
+function M.tracks.leave(exit)
+    M.trackeditor.clear()
+    M.state.track_editor_open = false
+    M.uilayout.remove("beamCompTrackEditor")
+    M.tracks.push_state()
+    local decision = M.tracks.EXITS[exit]
+    if not decision then
+        log("E", M.tracks.LOG_TAG, "track editor: unknown exit '" .. tostring(exit)
+            .. "', a race-setup panel that stepped aside stays closed")
+        decision = setup.PANEL_FORGET
+    end
+    setup.editor_left(decision, "track", exit)
+end
+
+-- A race starts: the editor goes, and with it unsaved changes, which the player is told.
+function M.tracks.close_for_race()
+    if not M.state.track_editor_open and not M.trackeditor.state.active then
+        return
+    end
+    local unsaved = M.trackeditor.state.active and M.trackeditor.state.dirty
+    M.tracks.leave("race")
+    if unsaved then
+        notice.say("A race started, so the track editor closed. Its unsaved changes are lost.", "warning")
+    end
+    log("I", M.tracks.LOG_TAG, "track editor closed: a race started")
+end
+
+-- The grid editor wants the screen. A track editor with unsaved changes keeps it, otherwise it closes.
+function M.tracks.yield_to_grid_editor()
+    if not M.state.track_editor_open and not M.trackeditor.state.active then
+        return true
+    end
+    if M.trackeditor.state.active and M.trackeditor.state.dirty then
+        notice.say("Save or close the track editor first.", "warning")
+        log("I", M.tracks.LOG_TAG, "grid editor not opened: the track editor has unsaved changes")
+        return false
+    end
+    M.tracks.leave("to_grid")
+    return true
+end
+
+-- The session as the panel shows it, and the map's saved tracks.
+function M.tracks.push_state()
+    local summary = M.trackeditor.summary()
+    summary.open = M.state.track_editor_open
+    summary.keys = M.tracks.keys_registered > 0
+    summary.result = M.tracks.last_result
+    guihooks.trigger("BeamCompTrackState", summary)
+end
+
+function M.tracks.push_list()
+    local map = maps.current()
+    local entries = {}
+    for _, locator in ipairs(M.discovery.list()) do
+        if locator.source == M.customtrack.SOURCE and locator.map == map then
+            entries[#entries + 1] = {name = locator.displayName, detail = racelist.custom_detail(locator),
+                hasLine = locator.custom.hasLine or nil}
+        end
+    end
+    guihooks.trigger("BeamCompTrackList", {tracks = entries, known = M.discovery.custom_known(map)})
+end
+
+-- ----- placing from the car -----------------------------------------------------------------------------------
+
+-- The own car's pose for a gate: its position, its heading, and how high it stands above the surface (so a gate
+-- moved later stays at that height over the ground). nil when there is no car to read.
+function M.tracks.car_pose()
+    local veh = vehicles.resolve_own_car(M.state.current_vehicle_id)
+    if not veh then
+        return nil
+    end
+    local ok, position, direction = pcall(function()
+        return veh:getPosition(), veh:getDirectionVector()
+    end)
+    if not ok or not position or not direction then
+        return nil
+    end
+    local heading = M.customtrack.heading_of(direction.x, direction.y)
+    if not heading then
+        return nil
+    end
+    local surface = placement.ground_z(position.x, position.y, position.z, 2)
+    return {x = position.x, y = position.y, z = position.z, h = heading,
+        lift = surface and (position.z - surface) or nil}
+end
+
+-- Whether an editing action may run now, saying why not.
+function M.tracks.can_edit()
+    if M.tracks.race_is_on() then
+        notice.say("The track editor works between races only.", "warning")
+        return false
+    end
+    if not M.trackeditor.state.active then
+        notice.say("Start a new track or open one first.", "warning")
+        return false
+    end
+    return true
+end
+
+-- Answer one editing call: a refusal is said, a change is pushed.
+function M.tracks.answer(ok, reason)
+    if not ok and reason then
+        notice.say(tostring(reason), "warning")
+    end
+    M.tracks.push_state()
+end
+
+-- ----- the race (ADR-0069 decision 6) -------------------------------------------------------------------------
+
+-- The AI route a custom race takes, and why: the driven line when it is asked for and exists, else the road
+-- network between the gates, else the driven line as the fallback. `gates` are the race's checkpoints in its
+-- direction, `loop` whether the track is a circuit, `requested` the race's AI route (nil = the track's own).
+-- Returns {points, variant, note} or nil plus the reason there is none. One log line names the source.
+function M.tracks.route_choice(gates, loop, record, requested, direction, race_id, moment)
+    local wanted = requested or (record and record.aiRoute) or "road"
+    local line = M.customtrack.line_route(record, direction)
+    local tag = string.format("AI route for '%s' (%s)", tostring(race_id), moment)
+    if wanted == "line" and line then
+        log("I", M.tracks.LOG_TAG, string.format("%s: the driven line, as asked (%d points)", tag, #line))
+        return {points = line, variant = "direct"}
+    end
+    local road_points, problems = ai.road_route(gates, loop)
+    if road_points then
+        local note = wanted == "line" and "this track has no driven line, so they take the road network" or nil
+        log("I", M.tracks.LOG_TAG, string.format("%s: the road network (%d points)%s", tag, #road_points,
+            note and (", " .. note) or ""))
+        return {points = road_points, variant = "snap", note = note}
+    end
+    local why = table.concat(problems, "; ")
+    log("W", M.tracks.LOG_TAG, tag .. ": no road network route: " .. why)
+    if line then
+        log("I", M.tracks.LOG_TAG, string.format("%s: the driven line as the fallback (%d points)", tag, #line))
+        return {points = line, variant = "direct", note = "no road joins every checkpoint, so they follow the driven line"}
+    end
+    return nil, why .. ", and the track has no driven line"
+end
+
+-- The issuer's pre-flight check (ADR-0019): the reason the AI this request asks for have no route, or nil.
+function M.tracks.preflight_ai(payload, verdict)
+    if type(payload) ~= "table" or not payload.ai or not M.customtrack.is_custom_id(verdict.raceId) then
+        return nil
+    end
+    local record = M.customtrack.cached(verdict.raceId)
+    local race = record and M.customtrack.build(record, verdict.raceId)
+    if not race then
+        return nil
+    end
+    local direction = (payload.direction == "reverse" and payload.mode ~= "drag") and "reverse" or "forward"
+    local gates = race.checkpoints
+    if direction == "reverse" then
+        gates = checkpoints.reverse(gates, race.meta.closed)
+    end
+    -- A loop when the track is one or the race laps it (a forced circuit drives back to the start), exactly as
+    -- M.tracks.route_ai decides it at the start.
+    local loop = race.meta.closed or payload.mode == "circuit"
+    local choice, reason = M.tracks.route_choice(gates, loop, record, payload.trackRoute, direction,
+        verdict.raceId, "pre-flight")
+    return not choice and reason or nil
+end
+
+-- The owner attaches the AI route to a custom race (ADR-0069): the road network or the driven line, and the
+-- variant that follows it (race/ai.lua resolve_params reads race.aiDefaults.route). Told when it differs from what
+-- was asked.
+function M.tracks.route_ai(payload, race)
+    if not payload.propOwner or type(payload.aiSlots) ~= "table" or #payload.aiSlots == 0
+        or not M.customtrack.is_custom_id(race.raceId) then
+        return
+    end
+    local record = M.customtrack.cached(race.raceId)
+    -- A loop when the track is one or the race laps it: a forced circuit on a sprint track drives back to the start.
+    local loop = (record ~= nil and record.kind ~= "sprint") or race.mode == "circuit"
+    local requested = type(payload.aiConfig) == "table" and payload.aiConfig.trackRoute or nil
+    local choice = M.tracks.route_choice(race.checkpoints, loop, record, requested, race.direction, race.raceId,
+        "race start")
+    if not choice then
+        race.routePoints = nil
+        notice.say("The AI have no route on this track, they drive from checkpoint to checkpoint.", "warning")
+        return
+    end
+    race.routePoints = choice.points
+    race.aiDefaults = {route = choice.variant}
+    if choice.note then
+        notice.say("AI route: " .. choice.note .. ".", "info")
+    end
+end
+
+-- ----- the per-frame work ------------------------------------------------------------------------------------
+
+-- Expire whatever waited too long: a list answer goes on with what is known, a record wait is released as failed.
+function M.tracks.step_waiting()
+    local now = os.clockhp()
+    if #M.tracks.list_waiters > 0 and now >= M.tracks.list_waiters[1].deadline then
+        log("W", M.tracks.LOG_TAG, "no track list from the server in time; going on without custom tracks")
+        M.tracks.list_asked = false
+        M.tracks.run_list_waiters()
+    end
+    for race_id, waiting in pairs(M.tracks.fetching) do
+        if now >= waiting.deadline then
+            log("W", M.tracks.LOG_TAG, "no record of track '" .. race_id .. "' from the server in time")
+            M.tracks.release(race_id, false)
+        end
+    end
+end
+
+-- Every frame: the waits, and the driven line while it is recorded.
+function M.tracks.step(dt)
+    M.tracks.step_waiting()
+    local editor = M.trackeditor.state
+    if not editor.active or not editor.recording or M.state.race then
+        return
+    end
+    local veh = vehicles.resolve_own_car(M.state.current_vehicle_id)
+    local ok, position = pcall(function() return veh and veh:getPosition() end)
+    if not ok or not position then
+        return
+    end
+    local event = M.trackeditor.record({x = position.x, y = position.y, z = position.z})
+    if event == "closed" then
+        notice.say("Back at the start: the driven line is complete.", "info")
+        log("I", M.tracks.LOG_TAG, string.format("driven line closed at the start (%d points)", #editor.line))
+    end
+    M.tracks.push_wait = M.tracks.push_wait - (dt or 0)
+    if event == "closed" or M.tracks.push_wait <= 0 then
+        M.tracks.push_wait = M.tracks.PUSH_EVERY
+        M.tracks.push_state()
+    end
+end
+
+-- Every frame while a session runs: the gates, their numbers and the driven line, immediate-mode.
+function M.tracks.draw()
+    if not M.trackeditor.state.active then
+        return
+    end
+    local veh = vehicles.resolve_own_car(M.state.current_vehicle_id)
+    local near = veh and veh:getPosition() or nil
+    local items = M.trackeditor.draw_list(near and {x = near.x, y = near.y, z = near.z} or nil)
+    for _, cylinder in ipairs(items.cylinders) do
+        local a, b, c = cylinder.a, cylinder.b, cylinder.color
+        debugDrawer:drawCylinder(vec3(a.x, a.y, a.z), vec3(b.x, b.y, b.z), cylinder.radius, ColorF(c.r, c.g, c.b, c.a))
+    end
+    for _, text in ipairs(items.texts) do
+        local p, c, bg = text.pos, text.color, text.background
+        debugDrawer:drawTextAdvanced(vec3(p.x, p.y, p.z), text.text, ColorF(c.r, c.g, c.b, 1), true, false,
+            ColorI(bg.r, bg.g, bg.b, bg.a))
+    end
+end
+
+-- ----- the keys -----------------------------------------------------------------------------------------------
+
+-- Register the three placement keys with BeamMP (probed: without its keybind API the panel buttons remain). The
+-- listener looks the extension up when the key is pressed, so a GE Lua reload never leaves it calling old code, and
+-- runs it guarded: it is called from BeamMP's key dispatch, which an error of ours must not cut short.
+function M.tracks.register_keys()
+    local api = rawget(_G, "MPKeybindsGE")
+    if type(api) ~= "table" or type(api.addAction) ~= "function" then
+        log("W", M.tracks.LOG_TAG, "track editor keys: this BeamMP has no MPKeybindsGE.addAction, so there are no "
+            .. "keys (the panel buttons work)")
+        return
+    end
+    local registered = 0
+    for _, key in ipairs(M.tracks.KEYS) do
+        local what = key.what
+        local ok, err = pcall(api.addAction, key.action, {title = key.title, desc = key.desc, onDown = function()
+            if beamcomp_init and beamcomp_init.track_key then
+                local pressed, press_err = pcall(beamcomp_init.track_key, what)
+                if not pressed then
+                    log("E", "beamcomp.track", "track editor key '" .. what .. "' failed: " .. tostring(press_err))
+                end
+            end
+        end})
+        if ok then
+            registered = registered + 1
+        else
+            log("W", M.tracks.LOG_TAG, "track editor key '" .. key.action .. "' not registered: " .. tostring(err))
+        end
+    end
+    M.tracks.keys_registered = registered
+    log("I", M.tracks.LOG_TAG, string.format("track editor keys: %d of %d registered through BeamMP's MPKeybindsGE "
+        .. "(unbound until bound in /keys or Options > Controls > BeamMP)", registered, #M.tracks.KEYS))
+end
+
+-- Give the keys back on unload, so a reload does not stack a second listener on each.
+function M.tracks.unregister_keys()
+    local api = rawget(_G, "MPKeybindsGE")
+    if type(api) ~= "table" or type(api.removeAction) ~= "function" then
+        return
+    end
+    for _, key in ipairs(M.tracks.KEYS) do
+        pcall(api.removeAction, key.action)
+    end
+end
+
+-- Leaving the level: the session, the editor and every record fetched for the old map go.
+function M.tracks.leave_level()
+    M.tracks.leave("level")
+    M.customtrack.forget()
+    M.tracks.fetching = {}
+    M.tracks.list_waiters = {}
+    M.tracks.list_asked = false
+    M.tracks.last_result = nil
+end
+
+-- ----- the panel's calls (UI -> GE, all public as beamcomp_init.<name>) ---------------------------------------
+
+-- The setup panel's New track… ('') and Edit track… ('<race id>').
+function M.open_track_editor(race_id)
+    M.tracks.open(race_id ~= "" and race_id or nil)
+end
+
+-- The panel links: its state, the map's tracks, and a fresh list from the server.
+function M.request_track_data()
+    M.tracks.push_state()
+    M.tracks.push_list()
+    M.tracks.request_list("trackui")
+end
+
+function M.close_track_editor()
+    log("I", M.tracks.LOG_TAG, "track editor closed")
+    M.tracks.leave("close")
+end
+
+function M.track_new(name, kind)
+    if M.tracks.race_is_on() then
+        notice.say("The track editor works between races only.", "warning")
+        return
+    end
+    M.tracks.answer(M.trackeditor.new(maps.current(), name, kind))
+    log("I", M.tracks.LOG_TAG, "new " .. tostring(kind) .. " track '" .. tostring(name) .. "'")
+end
+
+function M.track_load(name)
+    if type(name) == "string" and name ~= "" then
+        M.tracks.fetch(name, "editor")
+    end
+end
+
+-- The panel's New track during a session: the session ends, the editor stays open on its new-track form. The panel
+-- asked twice when there were unsaved changes.
+function M.track_clear()
+    M.trackeditor.clear()
+    log("I", M.tracks.LOG_TAG, "track editor session ended for a new track")
+    M.tracks.push_state()
+end
+
+-- A key (MPKeybindsGE) or a panel button placed the start, a checkpoint or the finish at the car.
+function M.track_place(what)
+    if not M.tracks.can_edit() then
+        return
+    end
+    local pose = M.tracks.car_pose()
+    if not pose then
+        notice.say("Get in a car to place the track.", "warning")
+        return
+    end
+    local ok, placed = M.trackeditor.place(what, pose)
+    if ok then
+        log("I", M.tracks.LOG_TAG, string.format("%s placed at (%.1f, %.1f, %.1f), heading %.0f, width %.1f m",
+            placed, pose.x, pose.y, pose.z, pose.h, M.trackeditor.state.width))
+    end
+    M.tracks.answer(ok, placed)
+end
+
+-- A placement key was pressed. It acts only while a session is open; a repeat within KEY_REPEAT is the same press.
+function M.track_key(what)
+    local now = os.clockhp()
+    if now - (M.tracks.key_pressed[what] or -math.huge) < M.tracks.KEY_REPEAT then
+        return
+    end
+    M.tracks.key_pressed[what] = now
+    if not M.trackeditor.state.active then
+        log("I", M.tracks.LOG_TAG, "track editor key '" .. tostring(what) .. "' pressed with no track being edited")
+        return
+    end
+    M.track_place(what)
+end
+
+function M.track_select(position)
+    if M.tracks.can_edit() then
+        M.tracks.answer(M.trackeditor.select(position))
+    end
+end
+
+function M.track_step(delta)
+    if M.tracks.can_edit() then
+        M.tracks.answer(M.trackeditor.step(delta))
+    end
+end
+
+function M.track_knob(knob, value)
+    if M.tracks.can_edit() then
+        M.tracks.answer(M.trackeditor.set_knob(knob, value))
+    end
+end
+
+function M.track_width(value)
+    if M.tracks.can_edit() then
+        M.tracks.answer(M.trackeditor.set_width(value))
+    end
+end
+
+function M.track_delete_gate()
+    if M.tracks.can_edit() then
+        M.tracks.answer(M.trackeditor.delete_selected())
+    end
+end
+
+function M.track_insert_gate()
+    if M.tracks.can_edit() then
+        M.tracks.answer(M.trackeditor.insert_after_selected(M.tracks.car_pose()))
+    end
+end
+
+function M.track_meta(field, value)
+    if M.tracks.can_edit() then
+        M.tracks.answer(M.trackeditor.set_meta(field, value))
+    end
+end
+
+function M.track_stop_recording()
+    if M.tracks.can_edit() then
+        M.tracks.answer(M.trackeditor.stop_recording())
+    end
+end
+
+-- The panel's Save field: whether `name` is one a track can be saved under, judged by the one rule
+-- (customtrack.name_problem, the server's custom_tracks.valid_name), and answered to the panel with the name it
+-- judged, so a late answer for an older text never enables Save. The panel asks on every change of the field.
+function M.track_check_name(name)
+    local text = type(name) == "string" and name or ""
+    guihooks.trigger("BeamCompTrackName", {name = text, problem = M.customtrack.name_problem(text)})
+end
+
+-- Save the session under `name`. `overwrite` "1" replaces a stored track of that name (the panel asked first).
+function M.track_save(name, overwrite)
+    if not M.tracks.can_edit() then
+        return
+    end
+    local problems = M.trackeditor.problems(name)
+    if #problems > 0 then
+        notice.say(problems[1], "warning")
+        return
+    end
+    local map = M.trackeditor.state.map
+    if map ~= maps.current() then
+        notice.say("This track belongs to another map.", "warning")
+        return
+    end
+    M.trackeditor.set_meta("name", name)
+    local record = M.trackeditor.to_record()
+    local encodable, encoded = pcall(jsonEncode, record)
+    log("I", M.tracks.LOG_TAG, string.format("saving track '%s' on map '%s': %d gate(s), %d line point(s), %s B",
+        name, map, #record.gates, record.line and #record.line or 0, encodable and tostring(#encoded) or "?"))
+    M.tracks.last_result = nil
+    send_to_server("customTrackSave", {map = map, name = name, track = record, overwrite = overwrite == "1"})
+    M.tracks.push_state()
+end
+
+function M.track_delete(name)
+    local map = maps.current()
+    if type(name) ~= "string" or name == "" or not map then
+        return
+    end
+    log("I", M.tracks.LOG_TAG, "deleting track '" .. name .. "' on map '" .. map .. "'")
+    M.tracks.last_result = nil
+    send_to_server("customTrackDelete", {map = map, name = name})
+end
+
+-- Jump into the grid editor on the saved track: the start grid is built there like for any race.
+function M.track_to_grid()
+    local editor = M.trackeditor.state
+    if not editor.active or not editor.saved_name or editor.dirty then
+        notice.say("Save the track first.", "warning")
+        return
+    end
+    local race_id = M.customtrack.id(editor.map, editor.saved_name)
+    log("I", M.tracks.LOG_TAG, "track editor hands '" .. race_id .. "' to the grid editor")
+    M.tracks.leave("to_grid")
+    M.open_grid_editor_with_race(race_id, "forward")
+end
+
+-- Open the controls window, where the three keys are bound.
+function M.track_open_keys()
+    if not M.state.controls_open then
+        M.toggle_controls()
+    end
 end
 
 -- ===== the controls window (ADR-0061) =============================================================
@@ -6236,7 +7170,9 @@ end
 -- worth more than one saved round-trip.
 function M.request_controls_route()
     local route = M.controls_route()
-    guihooks.trigger("BeamCompControlsRoute", {route = route or ""})
+    -- `trackKeys`: the window also lists the track editor's three keys (ADR-0069), for a player the SERVER said
+    -- may open the race setup (setupAccess), i.e. a race admin. Absent for everyone else and from an older GE.
+    guihooks.trigger("BeamCompControlsRoute", {route = route or "", trackKeys = M.state.setup_may_open or nil})
 end
 
 -- Take the player to the key bindings in the new options UI. Returns whether the router accepted it.
@@ -6449,6 +7385,9 @@ local HANDLERS = {
         log("I", LOG_TAG, "server asked for the connect reports; sending name + assist keys")
         identity.report()
         M.report_assist_keys()
+        -- Not a report, but the first moment the server takes a request from us: the map's custom tracks
+        -- (ADR-0069), so a /races or a /race of a custom track never has to wait for them.
+        M.tracks.request_list("connect")
     end,
     -- The server accepted a /name (ADR-0054): persist what the player TYPED, so the next session reports
     -- it without him typing anything. The command is entered into chat, which this Lua never sees, so the
@@ -6574,6 +7513,20 @@ local HANDLERS = {
             .. (M.state.setup_may_open and "mine to open" or "not mine to open"))
     end,
     gridSetupOpen = handle_grid_setup_open,
+    -- Custom tracks (ADR-0069): the map's list, one track's record, the answer to a save or delete, and the
+    -- admin-gated /trackui. Inline for the reason the drag handlers below give: the handlers live on M.tracks.
+    customTrackList = function(payload)
+        M.tracks.handle_list(payload)
+    end,
+    customTrackData = function(payload)
+        M.tracks.handle_data(payload)
+    end,
+    customTrackResult = function(payload)
+        M.tracks.handle_result(payload)
+    end,
+    trackEditorOpen = function()
+        M.tracks.open(nil)
+    end,
     -- The car lists the setup panel asked for (ADR-0066 amendment 2026-11-13). Inline for the same reason
     -- as controlsOpen: the handler lives on M.carlist, defined further down, and a table field costs no
     -- top-level local.
@@ -7410,6 +8363,27 @@ function M.onExtensionLoaded()
     if not tags_ok then
         log("W", "beamcomp.nametags", "nametag toggles could not be mirrored: " .. tostring(tags_err))
     end
+    -- The track editor (ADR-0069): a gate moved along the ground follows the surface, through the same ground cast
+    -- the grid uses, and the three placement keys are registered with BeamMP. Both re-installed after a reload,
+    -- which rebuilt the modules they live in.
+    M.trackeditor.ground = function(x, y, z)
+        return placement.ground_z(x, y, z, 3)
+    end
+    -- The grid editor's ways out live in race/gridcam.lua EXITS; each row also says what a race-setup panel that
+    -- stepped aside for the grid editor does, and this is how gridcam tells it.
+    M.gridcam.panel_seam = function(decision, exit)
+        setup.editor_left(decision, "grid", exit)
+    end
+    -- Nothing of ours belongs on a layout at a join: an app left there by a game quit or a crash is compiled and
+    -- mounted by the UI at the next join, over BeamMP's reactivation of the mod, which shows the game's red
+    -- compile box. Leaving the session sweeps them too (onClientEndMission, onExtensionUnloaded).
+    M.uilayout.sweep("extension load")
+    local keys_ok, keys_err = pcall(M.tracks.register_keys)
+    if not keys_ok then
+        log("W", "beamcomp.track", "track editor keys could not be registered: " .. tostring(keys_err))
+    end
+    -- A track editor still on screen across a reload shows the session that went with it until told otherwise.
+    M.tracks.push_state()
     -- Blank the centred surfaces from the freshly rebuilt (empty) state. onExtensionUnloaded runs WITHOUT
     -- a pcall, so a teardown that threw part way is no guarantee its clearing push went out (ADR-0052) --
     -- and after the reload M.state carries no message left to expire, so nothing else would ever take a
@@ -10471,6 +11445,9 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     -- is a one-shot, so a call that lands in that window used to be lost for good -- the seam now
     -- records it and replays it here once the UI is done. One nil check when nothing is pending.
     M.uilayout.step()
+    -- Phase-independent: expire what waits for the custom track list or a track's record, and record the driven
+    -- line while the track editor records it (ADR-0069). Two table reads when nothing waits and nobody edits.
+    M.tracks.step(dtReal)
     -- Phase-independent: keep the vehicle selector's management bar hidden while the race lock stands, on a
     -- selector module the game loads after the install too, and ask an open selector to redraw when the bar
     -- comes or goes, including the lobby's give-back (ADR-0017 amendment 2026-11-05). Two boolean reads with
@@ -10715,7 +11692,7 @@ function M.onPreRender(dtReal, dtSim, dtRaw)
     -- the pcall closure so the idle path stays zero-work. This never hides an AI tag: the host's AI cars
     -- are spawned only after raceStart has set M.state.race and are all gone before anything sets it back
     -- to nil (teardown, a rejected raceStart) -- checked 2026-10-08, feature host-sees-ai-nametags.
-    if not M.state.race and not grideditor.state.active then
+    if not M.state.race and not grideditor.state.active and not M.trackeditor.state.active then
         return
     end
     -- Per-frame turn budget for the marker orientation slew-limit: real frame time, self-clamped so a
@@ -10727,6 +11704,8 @@ function M.onPreRender(dtReal, dtSim, dtRaw)
     -- free-roam); the next-checkpoint marker only while a race is racing.
     local ok, err = pcall(function()
         draw_editor_grid()
+        -- The track editor's gates, numbers and driven line (ADR-0069); nothing while no track is edited.
+        M.tracks.draw()
         -- The grid edit's route (ADR-0023 amendment 2026-10-06): CP0 red, CP1 in the yellow the race uses
         -- for "the one after", every other checkpoint grey, no distance limit and no finish colour. Drawn
         -- grey first, then yellow, then red, so the two that matter win where columns overlap. Inline
@@ -10796,12 +11775,14 @@ function M.onClientEndMission(_levelPath)
     -- on the next one (ADR-0063). The edit session itself is left as it was.
     M.gridcam.leave("level")
     -- Drop the remembered race scan (feature raceui-reopen-without-typing): a level change is the one
-    -- moment the installed set can plausibly have changed since we looked. Required inline rather than at
-    -- the top of the file because init.lua sits at LuaJIT's 200-local ceiling and this is its only caller
-    -- -- require is memoized, so it costs a table lookup (same trade as race/parser.lua's path loader).
-    require("beamcomp/race/discovery").invalidate()
+    -- moment the installed set can plausibly have changed since we looked. The map's custom tracks go with it.
+    M.discovery.invalidate()
     -- The race list's facts go with it: the same map entered again can carry another set of races.
     racelist.forget()
+    -- The track editor and every record fetched for the old map (ADR-0069).
+    M.tracks.leave_level()
+    -- Last: every BeamComp app off every layout, so none is compiled at the next join (see onExtensionLoaded).
+    M.uilayout.sweep("leaving the level")
 end
 
 function M.onExtensionUnloaded()
@@ -10837,6 +11818,14 @@ function M.onExtensionUnloaded()
     if not tags_ok then
         log("W", "beamcomp.nametags", "nametag toggles could not be given back: " .. tostring(tags_err))
     end
+    -- And the track editor keys (ADR-0069), so the next load registers them once instead of stacking a listener.
+    local keys_ok, keys_err = pcall(M.tracks.unregister_keys)
+    if not keys_ok then
+        log("W", "beamcomp.track", "track editor keys could not be given back: " .. tostring(keys_err))
+    end
+    -- Every BeamComp app off every layout: the mod is leaving, and an app left on a layout is compiled at the next
+    -- join (see onExtensionLoaded). The sweep guards itself, so this hook without a pcall cannot be cut short.
+    M.uilayout.sweep("extension unload")
     log("I", LOG_TAG, "unloaded")
 end
 

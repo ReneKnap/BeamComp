@@ -12,8 +12,9 @@
 --                            state.session whoever called it, so a session start nobody here has heard
 --                            of still moves the camera.
 --   M.to_grid(...)           the jump itself, for step and for the panel's Camera to grid button.
---   M.leave(exit)            the ONE way out. EXITS states for every exit what happens to the camera;
---                            a call site only names itself.
+--   M.leave(exit)            the ONE way out. EXITS states for every exit what happens to the camera,
+--                            and to a race-setup panel that stepped aside for the editor (init.lua
+--                            setup.step_aside); a call site only names itself.
 --
 -- The remembered camera (M.state.saved) is written by the FIRST jump of a visit and by nothing else, and
 -- it is written BEFORE anything moves: no jump without a way back. A later jump -- another grid loaded, a
@@ -51,21 +52,36 @@ local RESTORE = "restore"        -- put the camera back exactly as it was before
 local TO_VEHICLE = "to_vehicle"  -- no old pose: a camera still free from our jump goes into the car
 local DROP = "drop"              -- leave the camera where it is
 
--- What every way out of an edit visit does with the camera. The whole answer, in one place.
+-- What a way out does with the race-setup panel that stepped aside while the editor was open: the strings
+-- init.lua's setup.editor_left reads ("back", "stay", "forget", or the editor that takes it over).
+local PANEL_BACK = "back"
+local PANEL_STAY = "stay"
+local PANEL_FORGET = "forget"
+
+-- What every way out of an edit visit does with the camera and with a panel that stepped aside. The whole answer,
+-- in one place.
 -- NOT an exit, on purpose: init.lua's M.clear_grid_editor on its own. It looks like the end of a session
 -- and is not one -- it is the teardown primitive Close is built from, and it leaves the remembered camera
 -- standing for the Close that follows. An exit missing from this table is reported and dropped, so the
--- camera never moves on a path nobody decided.
+-- camera never moves and the panel never comes back on a path nobody decided.
 local EXITS = {
-    close = RESTORE,      -- the panel's Close (M.close_grid_editor)
-    cancel = RESTORE,     -- the beamcomp_grid_cancel console command
-    reload = RESTORE,     -- a GE Lua reload: afterwards nothing knows where the camera was
+    close = {camera = RESTORE, panel = PANEL_BACK},      -- the panel's Close (M.close_grid_editor)
+    -- the beamcomp_grid_cancel console command: the editing ends, the editor's panel stays on screen
+    cancel = {camera = RESTORE, panel = PANEL_STAY},
+    reload = {camera = RESTORE, panel = PANEL_FORGET},   -- a GE Lua reload: afterwards nothing knows where the camera was
     -- raceStart: an old pose would fight the race placement, so none comes back. But a start that only
     -- teleports the car spawns nothing, BeamMP then never switches to the vehicle camera, and the driver
-    -- would sit in our free camera above some grid (owner's decision 2026-10-06).
-    race = TO_VEHICLE,
-    level = DROP,         -- onClientEndMission: a pose on the old level means nothing on the next one
+    -- would sit in our free camera above some grid (owner's decision 2026-10-06). A race start leaves an open
+    -- race-setup panel standing, so one that stepped aside comes back for it.
+    race = {camera = TO_VEHICLE, panel = PANEL_BACK},
+    level = {camera = DROP, panel = PANEL_FORGET},       -- onClientEndMission: a pose on the old level means nothing on the next one
+    -- the track editor opens and the grid editor goes (ADR-0069): the camera comes back, the panel stays aside
+    to_track = {camera = RESTORE, panel = "track"},
 }
+
+-- (decision, exit) -> nil: tells a race-setup panel that stepped aside what this way out decided. init.lua installs
+-- it in onExtensionLoaded (setup.editor_left); nil headless, and then only the camera is answered.
+M.panel_seam = nil
 
 M.state = {
     -- The camera from before the first jump of this visit, or nil. Written once by M.to_grid, cleared
@@ -277,18 +293,33 @@ end
 -- The one way out of an edit visit. Clears the remembered camera on every path -- first, so a camera call
 -- that throws can never leave it armed for the next exit -- and lets EXITS decide what the camera does.
 -- Nothing at all happens without a memory: then this visit never moved the camera.
+-- Tell the panel seam what this way out decided. Guarded on its own: the camera must be answered whatever the
+-- panel does, and a throw here must not cut the exit short.
+local function tell_panel(decision, exit)
+    if type(M.panel_seam) ~= "function" then
+        return
+    end
+    local ok, err = pcall(M.panel_seam, decision, exit)
+    if not ok then
+        log("W", LOG_TAG, "race-setup panel not told about exit '" .. tostring(exit) .. "': " .. tostring(err))
+    end
+end
+
 function M.leave(exit)
     local saved = M.state.saved
     M.state.saved = nil
-    local answer = EXITS[exit]
-    if not answer then
+    local row = EXITS[exit]
+    if not row then
         log("E", LOG_TAG, "camera: unknown exit '" .. tostring(exit)
-            .. "', the remembered camera is dropped, not restored")
+            .. "', the remembered camera is dropped, not restored, and a race-setup panel that stepped aside stays closed")
+        tell_panel(PANEL_FORGET, exit)
         return
     end
+    tell_panel(row.panel, exit)
     if not saved then
         return
     end
+    local answer = row.camera
     if answer == DROP then
         log("I", LOG_TAG, "camera stays where it is (" .. exit .. "), " .. describe_camera(saved)
             .. " is forgotten, not given back")

@@ -7,8 +7,8 @@
                 v-for="(option, index) in options"
                 :key="index"
                 class="bc-dd-opt"
-                :class="{ sel: option.v === selected }"
-                @click="emit('pick', option.v)"
+                :class="{ sel: option.v === selected, 'bc-dd-off': option.disabled === true }"
+                @click="option.disabled === true || emit('pick', option.v)"
             >
                 <template v-if="hasDetails">
                     <div><FitText>{{ option.label }}</FitText></div>
@@ -27,7 +27,8 @@
 // Not the game's BngDropdown (no per-option detail line, no marquee, UI sounds) nor BngDropdownContainer (its list is
 // a popover teleported out of the panel, as wide as its content, with its own focus trap): ADR-0068 §7 and its
 // amendment for the setup panel. `hasDetails` is the race list, whose options carry GE's gray facts line under the
-// name; the fit sits on the name only, so the facts line never shrinks or scrolls with it.
+// name; the fit sits on the name only, so the facts line never shrinks or scrolls with it. An option marked `disabled`
+// is shown grey and cannot be picked (the AI route's driven line on a track without one, ADR-0069).
 import { computed } from 'vue';
 import { vBcTip } from '../BeamCompShared/tips.js';
 import { usePanel } from './panel.js';

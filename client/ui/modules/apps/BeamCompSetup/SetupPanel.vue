@@ -63,7 +63,7 @@ onMounted(() => {
    components (.bc-row > span against .bc-champ-status, .bc-quali-len and .bc-swatches), and the same prefix on every
    rule keeps each of those decisions as it was, while no rule can reach another app any more (ADR-0068 amendment
    2026-12-02). Two changes: the root keeps the user-select: none the Angular slot gave it, and the tooltip box is
-   styled by BeamCompShared/tips.js. */
+   styled by BeamCompShared/tips.js. Rules for features added after the port stand at the end of the sheet. */
 /* position: relative makes this box the containing block the hover tooltip is positioned and
    clamped against (v-bc-tip, ADR-0049). It moves nothing that exists: the only absolutely
    positioned boxes in this panel are .bc-dd-list and .bc-dd-head::after, and both already
@@ -299,4 +299,8 @@ onMounted(() => {
   padding: 3px 14px; font-weight: 700; cursor: pointer; }
 .bc-setup :deep(.bc-lock-ok[disabled]) { background: #444; color: #999; cursor: default; }
 .bc-setup :deep(.bc-lock-error) { font-size: 12px; color: #f0a0a0; min-height: 16px; }
+/* Added after the port. An option that cannot be picked: the AI route's driven line on a track without one
+   (ADR-0069). */
+.bc-setup :deep(.bc-dd-opt.bc-dd-off) { color: #777; cursor: default; }
+.bc-setup :deep(.bc-dd-opt.bc-dd-off:hover) { background: none; }
 </style>

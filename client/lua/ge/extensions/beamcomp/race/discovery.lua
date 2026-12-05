@@ -16,11 +16,16 @@
 -- never collide; a drag strip is "<map>/strip/<id>". M.resolve maps a requested name (optionally
 -- "map:"/"ai:"/"rally:"/"crawl:"/"menu:"/"strip:"-prefixed to pick a source) to a single locator, or reports
 -- a miss / ambiguity.
+--
+-- A fifth source lives beside the scan: the current map's custom tracks (ADR-0069, race/customtrack.lua), as
+-- the server last listed them (M.set_custom). They are not files, so the scan never finds them; M.list adds them
+-- to what it found. Their id is "<map>/custom/<name>", their prefix "custom:".
 
 local M = {}
 
 local maps = require("beamcomp/race/maps")
 local dragstrip = require("beamcomp/race/dragstrip")
+local customtrack = require("beamcomp/race/customtrack")
 
 local LOG_TAG = "beamcomp.race"
 
@@ -170,8 +175,12 @@ end
 -- that never touches disk.
 local cache = nil
 
+-- The custom tracks of one map as the server last listed them (ADR-0069): {map, locators, signature}, or nil
+-- while no list has arrived. Replaced whole by every list (M.set_custom), dropped with the scan on a level change.
+local custom = nil
+
 -- Every installed race, as locators sorted by id. Scans the VFS on the first read after a level change
--- and hands out the remembered list after that.
+-- and hands out the remembered list after that. The current map's custom tracks follow the scanned races.
 --
 -- The returned ARRAY is fresh per call, exactly as it was before the cache existed, so a caller that
 -- sorts or appends to what it gets cannot poison the next reader. The locator TABLES inside it are
@@ -190,21 +199,55 @@ function M.list()
     for index = 1, #cache do
         out[index] = cache[index]
     end
+    for _, locator in ipairs(custom and custom.locators or {}) do
+        out[#out + 1] = locator
+    end
     return out
 end
 
 -- Forget the scanned list, so the next M.list walks the tree again. Called on a level change
 -- (init.lua M.onClientEndMission), which is the one moment the installed set can plausibly differ from
--- what we remember -- a mod mounted while the player was on the previous map.
+-- what we remember -- a mod mounted while the player was on the previous map. The custom tracks go too: they
+-- belong to the map that is being left.
 --
 -- A GE Lua reload needs no call: it rebuilds this module's state along with everything else (ADR-0052).
 -- Silent when there is nothing cached, so the common case adds no line to a log that goes blind after
 -- 15k of them (memory beamng-client-log-blind-after-15k-lines).
 function M.invalidate()
+    custom = nil
     if cache then
         cache = nil
         log("I", LOG_TAG, "race list forgotten; the next read rescans")
     end
+end
+
+-- Take the server's list of `map`'s custom tracks (ADR-0069) as the custom source, replacing the last one.
+-- Returns the locators and whether anything a list shows changed (a name, a revision, its facts), so the caller
+-- refreshes the open panels only then.
+function M.set_custom(map, entries)
+    local locators, keys = {}, {}
+    for _, entry in ipairs(type(entries) == "table" and entries or {}) do
+        local locator = customtrack.locator(map, entry)
+        if locator then
+            locators[#locators + 1] = locator
+        end
+    end
+    -- In id order like the scanned races, whatever order a list arrives in.
+    table.sort(locators, function(a, b) return a.id < b.id end)
+    for _, locator in ipairs(locators) do
+        local facts = locator.custom
+        keys[#keys + 1] = table.concat({locator.id, tostring(locator.rev), facts.kind, tostring(facts.laps),
+            tostring(facts.cp), tostring(facts.length), tostring(facts.hasLine), facts.aiRoute}, "|")
+    end
+    local signature = map .. "\n" .. table.concat(keys, "\n")
+    local changed = not custom or custom.signature ~= signature
+    custom = {map = map, locators = locators, signature = signature}
+    return locators, changed
+end
+
+-- Whether the server's list of `map`'s custom tracks has arrived.
+function M.custom_known(map)
+    return custom ~= nil and map ~= nil and custom.map == map
 end
 
 -- Whether a locator belongs to the deprecated source (ADR-0026): the level quickrace ("menu:") set.
@@ -231,9 +274,9 @@ end
 
 -- An optional source prefix on a /race name (ADR-0024/0035): "map:" restricts the match to the freeroam
 -- timeTrial set, "ai:" to the aiRace set, "rally:" to the rallyStage set, "crawl:" to the crawl set,
--- "menu:" to the level quickrace set, "strip:" to the drag strips (ADR-0067) -- so same-named variants
--- across the sources can be picked deterministically. Returns the source
--- ("mission"/"aiRace"/"rallyStage"/"crawl"/"quickrace"/"strip") or nil,
+-- "menu:" to the level quickrace set, "strip:" to the drag strips (ADR-0067), "custom:" to the custom tracks
+-- (ADR-0069) -- so same-named variants across the sources can be picked deterministically. Returns the source
+-- ("mission"/"aiRace"/"rallyStage"/"crawl"/"quickrace"/"strip"/"custom") or nil,
 -- plus the name with the prefix stripped. Case-insensitive on the prefix. The prefixes only match with
 -- their trailing colon, so a slug like "crawl_long" is a plain name, not a "crawl:" pick.
 local function split_source_prefix(name)
@@ -260,6 +303,10 @@ local function split_source_prefix(name)
     rest = name:match("^[Ss][Tt][Rr][Ii][Pp]:(.*)$")
     if rest then
         return dragstrip.SOURCE, rest
+    end
+    rest = name:match("^[Cc][Uu][Ss][Tt][Oo][Mm]:(.*)$")
+    if rest then
+        return customtrack.SOURCE, rest
     end
     return nil, name
 end
@@ -338,10 +385,12 @@ function M.resolve(name, loaded_map, include_deprecated)
     end
 
     -- Substring fallback (match against the slug only, not the map-qualified id, so a stray
-    -- map-name fragment can't pull in an off-map race). Plain find -- the input is literal text.
+    -- map-name fragment can't pull in an off-map race). Plain find -- the input is literal text. A custom track
+    -- (ADR-0069) takes part only behind its "custom:" prefix: the shortnames /races shows for the game's races are
+    -- unique among the game's races, and an admin's track name must not make one of them ambiguous.
     local partial = {}
     for _, race in ipairs(candidates) do
-        if race.displayName:lower():find(wanted, 1, true) then
+        if (source or race.source ~= customtrack.SOURCE) and race.displayName:lower():find(wanted, 1, true) then
             partial[#partial + 1] = race
         end
     end

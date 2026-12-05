@@ -1,0 +1,20 @@
+{
+  "domElement": "<beam-comp-track-editor></beam-comp-track-editor>",
+  "directive": "beamCompTrackEditor",
+  "name": "BeamComp Track Editor",
+  "description": "BeamComp track editor: build a race on this map by driving it, tune its checkpoints and save it for every race admin (admin only). Opened with /trackui or from the race-setup panel.",
+  "author": "Rene Knap",
+  "version": "0.10.0",
+  "category": "Gameplay",
+  "types": [
+    "ui.apps.categories.racing"
+  ],
+  "css": {
+    "top": "90px",
+    "left": "50px",
+    "width": "min(560px, 92vw)",
+    "height": "clamp(420px, calc(100vh - 220px), 1100px)",
+    "min-width": "360px",
+    "min-height": "360px"
+  }
+}

@@ -25,6 +25,7 @@ chat line, so nobody else sees what you typed.
 |---|---|---|
 | `/raceui` | admin | Opens the race panel. On a server with a password, everyone can open it to enter the password there. |
 | `/gridui` | admin | Opens the grid editor. |
+| `/trackui` | admin | Opens the track editor, where you build a race on this map by driving it. |
 | `/race <name> [options]` | admin | Builds the grid for a race, like **Confirm & Build Grid**. Without a name it prints every option. |
 | `/go` | admin | Starts the race waiting on the grid, like **Start Race**. `/start` and `/racestart` do the same. |
 | `/raceend` | admin | Ends the race and scores it as it stands, like **End & score**. The cars stay. |
@@ -69,6 +70,7 @@ Options can come in any order, and each word option also takes a short form, suc
 | `seed=quali` | In a drag race: everyone makes one timed pass alone first, and the bracket is seeded by it. |
 
 A name can start with `map:` or `menu:` to say which of the two lists you mean, when a race is in both.
+A track built in the track editor goes by its name, or by `custom:` and its name.
 `strip:` picks a drag strip. It runs as a drag race unless you name `sprint` or `circuit`; there, as on
 any track, `circuit` and `reverse` need `force`. In a drag race the laps, `sprint`, `circuit`, `reverse`,
 the start order, qualifying, `lights` and the assists do not apply.
@@ -123,6 +125,8 @@ and `repair:<secs>` set how long the key has to be held, from 1 to 30 seconds.
 | `aiavoid=on` | Lets them steer around other cars instead of driving into them. `aiavoid=off` switches that off. |
 | `airoute=snap` | Keeps them on the roads. |
 | `airoute=direct` | Follows the race line instead, for routes that leave the road. |
+| `airoute=road` | On a track built in the track editor: they find their way over the roads. |
+| `airoute=line` | On a track built in the track editor: they follow the line driven when the track was built. |
 
 ## `/championship`
 
