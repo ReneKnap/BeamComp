@@ -43,6 +43,9 @@ M.LINE_MAX_POINTS = 400
 
 -- The corridor half-width the AI's custom navgraph gives the driven line (race/ai.lua, the `direct` variant).
 M.LINE_RADIUS = 4.0
+-- How high above the surface a straight stretch of an AI route runs: about where a car's reference node records a
+-- driven line.
+M.LINE_LIFT = 0.5
 
 M.MAX_NAME_BYTES = 32
 
@@ -397,6 +400,29 @@ function M.thin_line(points)
         rounded[i] = M.round_point(point)
     end
     return rounded
+end
+
+-- A straight stretch of an AI route from `a` to `b` ({x, y, z}, ADR-0069 amendment 2026-12-05): the line a car
+-- driving straight from one to the other would have recorded, one sample every LINE_SAMPLE_SPACING metres, LINE_LIFT
+-- above the surface `ground(x, y, z)` reads there (the straight height between the two ends where it reads nothing),
+-- thinned like a driven line. Both ends stay as they are.
+function M.straight_line(a, b, ground)
+    local dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
+    local count = math.max(1, math.ceil(math.sqrt(dx * dx + dy * dy) / M.LINE_SAMPLE_SPACING))
+    local points = {{x = a.x, y = a.y, z = a.z}}
+    for i = 1, count - 1 do
+        local t = i / count
+        local x, y, z = a.x + dx * t, a.y + dy * t, a.z + dz * t
+        local surface = ground and ground(x, y, z) or nil
+        points[#points + 1] = {x = x, y = y, z = surface and (surface + M.LINE_LIFT) or z}
+    end
+    points[#points + 1] = {x = b.x, y = b.y, z = b.z}
+    return simplify(points, M.LINE_TOLERANCE)
+end
+
+-- `points` ({x, y, z} and whatever else each carries) thinned the way a driven line is, the first and the last kept.
+function M.thin_like_line(points)
+    return simplify(points, M.LINE_TOLERANCE)
 end
 
 -- The driven line as AI route points (race/ai.lua), in the race's direction.

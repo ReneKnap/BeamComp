@@ -1722,6 +1722,8 @@ local function begin_driving(plan, ai_laps)
             {store = M.state.ai_window, backLaps = back_laps})
         M.state.ai_custom_map = ai_route and ai_route.customMap or nil
         if ai_route then
+            -- A custom track's straight stretches (ADR-0069 amendment 2026-12-05), a display phrase the server appends.
+            ai_route.straight = M.state.race.aiStraight
             send_to_server("aiRouteNotice", ai_route)
         end
         local detections = {}
@@ -6640,32 +6642,98 @@ end
 
 -- ----- the race (ADR-0069 decision 6) -------------------------------------------------------------------------
 
--- The AI route a custom race takes, and why: the driven line when it is asked for and exists, else the road
--- network between the gates, else the driven line as the fallback. `gates` are the race's checkpoints in its
--- direction, `loop` whether the track is a circuit, `requested` the race's AI route (nil = the track's own).
--- Returns {points, variant, note} or nil plus the reason there is none. One log line names the source.
-function M.tracks.route_choice(gates, loop, record, requested, direction, race_id, moment)
+-- How far above its straight height a straight stretch of an AI route looks for the surface (placement.ground_z's
+-- window, the grid's slope window): higher ground falls back to the terrain under it.
+M.tracks.ROUTE_GROUND_WINDOW = 3.0
+
+-- The surface under a straight stretch of an AI route (race/ai.lua M.track_route).
+function M.tracks.route_ground(x, y, z)
+    return placement.ground_z(x, y, z, M.tracks.ROUTE_GROUND_WINDOW)
+end
+
+-- How the AI of a custom race find their way, decided without building the route (ADR-0069 decision 6 and its
+-- amendment 2026-12-05): the driven line when it is asked for and exists; else the road network when it joins every
+-- gate; else the driven line when the track has one; else the road network where it reaches and straight from gate to
+-- gate where it does not. `gates` are the race's checkpoints in its direction, `loop` whether the route closes on its
+-- start, `requested` the race's AI route (nil = the track's own). Returns {source = "line" | "road" | "mixed",
+-- analysis, straight (the phrase naming the straight stretches), note (what the owner is told at the start)}, or nil
+-- plus the reason the AI have none.
+function M.tracks.route_decision(gates, loop, record, requested, direction)
     local wanted = requested or (record and record.aiRoute) or "road"
-    local line = M.customtrack.line_route(record, direction)
+    local has_line = M.customtrack.line_route(record, direction) ~= nil
+    if wanted == "line" and has_line then
+        return {source = "line"}
+    end
+    local analysis = ai.track_stretches(gates, loop)
+    if #analysis.stretches == 0 then
+        return nil, "the track has no two gates to drive between"
+    end
+    if analysis.straight == 0 then
+        return {source = "road", analysis = analysis,
+            note = wanted == "line" and "this track has no driven line, so they take the road network" or nil}
+    end
+    local straight = ai.straight_names(gates, analysis)
+    if has_line then
+        return {source = "line", analysis = analysis, straight = straight,
+            note = "no road joins every checkpoint, so they follow the driven line"}
+    end
+    if not ai.own_route_map_available() then
+        return nil, "the road network does not reach every gate, and this game cannot drive a route of our own (no "
+            .. "map.reset)"
+    end
+    local all_straight = analysis.straight == #analysis.stretches
+    if all_straight then
+        straight = "from gate to gate"
+    end
+    return {source = "mixed", analysis = analysis, straight = straight, all_straight = all_straight,
+        note = all_straight and "no road reaches the track, so they drive straight from gate to gate"
+            or ("no road joins every checkpoint, so they drive straight " .. straight)}
+end
+
+-- The decision in a phrase: "the driven line", "the road network all the way", "the road network, straight from CP 1
+-- to CP 2", "straight from gate to gate".
+function M.tracks.route_phrase(decision)
+    if decision.source == "line" then
+        return decision.straight and "the driven line, the road network does not reach every gate" or "the driven line"
+    end
+    if decision.source == "road" then
+        return "the road network all the way"
+    end
+    if decision.all_straight then
+        return "straight from gate to gate"
+    end
+    return "the road network, straight " .. decision.straight
+end
+
+-- The AI route a custom race takes (M.tracks.route_decision), built: {points, variant, note, straight} or nil plus the
+-- reason there is none. One log line names the source, and the straight stretches with why.
+function M.tracks.route_choice(gates, loop, record, requested, direction, race_id, moment)
     local tag = string.format("AI route for '%s' (%s)", tostring(race_id), moment)
-    if wanted == "line" and line then
-        log("I", M.tracks.LOG_TAG, string.format("%s: the driven line, as asked (%d points)", tag, #line))
-        return {points = line, variant = "direct"}
+    local decision, reason = M.tracks.route_decision(gates, loop, record, requested, direction)
+    if not decision then
+        log("W", M.tracks.LOG_TAG, tag .. ": none: " .. reason)
+        return nil, reason
     end
-    local road_points, problems = ai.road_route(gates, loop)
-    if road_points then
-        local note = wanted == "line" and "this track has no driven line, so they take the road network" or nil
-        log("I", M.tracks.LOG_TAG, string.format("%s: the road network (%d points)%s", tag, #road_points,
-            note and (", " .. note) or ""))
-        return {points = road_points, variant = "snap", note = note}
+    local why = decision.analysis and table.concat(decision.analysis.problems, "; ") or ""
+    if decision.source == "line" then
+        local line = M.customtrack.line_route(record, direction)
+        if not decision.analysis then
+            log("I", M.tracks.LOG_TAG, string.format("%s: the driven line, as asked (%d points)", tag, #line))
+        else
+            log("W", M.tracks.LOG_TAG, tag .. ": no road network route: " .. why)
+            log("I", M.tracks.LOG_TAG, string.format("%s: the driven line as the fallback (%d points)", tag, #line))
+        end
+        return {points = line, variant = "direct", note = decision.note}
     end
-    local why = table.concat(problems, "; ")
-    log("W", M.tracks.LOG_TAG, tag .. ": no road network route: " .. why)
-    if line then
-        log("I", M.tracks.LOG_TAG, string.format("%s: the driven line as the fallback (%d points)", tag, #line))
-        return {points = line, variant = "direct", note = "no road joins every checkpoint, so they follow the driven line"}
+    local points, variant = ai.track_route(gates, decision.analysis, M.tracks.route_ground)
+    if decision.source == "road" then
+        log("I", M.tracks.LOG_TAG, string.format("%s: the road network (%d points)%s", tag, #points,
+            decision.note and (", " .. decision.note) or ""))
+    else
+        log("I", M.tracks.LOG_TAG, string.format("%s: %s (%d points): %s", tag, M.tracks.route_phrase(decision),
+            #points, why))
     end
-    return nil, why .. ", and the track has no driven line"
+    return {points = points, variant = variant, note = decision.note, straight = decision.straight}
 end
 
 -- The issuer's pre-flight check (ADR-0019): the reason the AI this request asks for have no route, or nil.
@@ -6691,9 +6759,9 @@ function M.tracks.preflight_ai(payload, verdict)
     return not choice and reason or nil
 end
 
--- The owner attaches the AI route to a custom race (ADR-0069): the road network or the driven line, and the
--- variant that follows it (race/ai.lua resolve_params reads race.aiDefaults.route). Told when it differs from what
--- was asked.
+-- The owner attaches the AI route to a custom race (ADR-0069): the road network, straight where it does not reach, or
+-- the driven line, and the variant that follows it (race/ai.lua resolve_params reads race.aiDefaults.route). Told when
+-- it differs from what was asked; the straight stretches ride the start's chat line (aiRouteNotice).
 function M.tracks.route_ai(payload, race)
     if not payload.propOwner or type(payload.aiSlots) ~= "table" or #payload.aiSlots == 0
         or not M.customtrack.is_custom_id(race.raceId) then
@@ -6712,6 +6780,7 @@ function M.tracks.route_ai(payload, race)
     end
     race.routePoints = choice.points
     race.aiDefaults = {route = choice.variant}
+    race.aiStraight = choice.straight
     if choice.note then
         notice.say("AI route: " .. choice.note .. ".", "info")
     end
