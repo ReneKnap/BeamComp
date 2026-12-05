@@ -35,7 +35,8 @@ export const WIDTH_STEPS = { coarse: 1, fine: 0.5 };
 const EMPTY_STATE = {
     active: false, open: false, name: '', savedName: null, kind: 'circuit', laps: 3, aiRoute: 'road', width: 12,
     recording: false, linePoints: 0, hasLine: false, hasStart: false, course: [], selected: null, knobs: null,
-    dirty: false, problems: [], keys: false, result: null, canUndo: false, undoWhat: '',
+    dirty: false, problems: [], keys: false, result: null, canUndo: false, undoWhat: '', mouse: false, armed: null,
+    mouseKeys: true,
 };
 
 // A value rounded for a field: at most two decimals, no trailing zeros.
@@ -185,6 +186,22 @@ export function createTrackEditor() {
         engineLua(NOTIFY_BINDINGS);
     }
 
+    // ---- the mouse mode (ADR-0070) ---------------------------------------------------------------------------------
+
+    // The Free camera button: GE starts or ends the mode and says which in the next push.
+    function toggleMouse() {
+        callInit('track_mouse_toggle');
+    }
+
+    // Set start / Set finish while the mode is on: the next click in the world places it; a second press disarms.
+    function arm(what) {
+        callInit('track_arm', what);
+    }
+
+    function placeCrosshair() {
+        callInit('track_crosshair');
+    }
+
     // ---- the gates -----------------------------------------------------------------------------------------------
 
     function selectGate(position) {
@@ -298,13 +315,16 @@ export function createTrackEditor() {
             dirty: state.value.active && state.value.dirty,
             overwriteArmed: !!armedSave.value,
             undoWhat: state.value.canUndo ? state.value.undoWhat : '',
+            mouse: !!state.value.mouse,
+            armed: state.value.armed || '',
         });
     }
 
     return {
         state, tracks, listKnown, keyLabels, form, armedLoad, armedDelete, armedSave, armedClose, armedNew,
         onState, onList, onBindings, onNameVerdict, newTrack, startOver, loadTrack, deleteTrack, setMeta, place,
-        setWidth, stopRecording, openKeys, selectGate, stepGate, setKnob, stepKnob, deleteGate, insertGate, undo,
-        checkName, nameProblem, canSave, save, saveLabel, canGoToGrid, toGrid, close, requestData, tip,
+        setWidth, stopRecording, openKeys, toggleMouse, arm, placeCrosshair, selectGate, stepGate, setKnob, stepKnob,
+        deleteGate, insertGate, undo, checkName, nameProblem, canSave, save, saveLabel, canGoToGrid, toGrid, close,
+        requestData, tip,
     };
 }

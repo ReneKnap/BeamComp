@@ -3,8 +3,10 @@
 // against changed copies (where it must fail). Each takes `{ vfs }` and mounts its own panel.
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createWorld } from '../lib/world.mjs';
-import { createVfs } from '../lib/vfs.mjs';
+import { createVfs, REPO_DIR } from '../lib/vfs.mjs';
 import { mountVueApp } from '../lib/vue.mjs';
 import { APP, BINDINGS, idleState, trackList, trackState } from './track.fixtures.mjs';
 
@@ -273,6 +275,86 @@ export async function assertUndo({ vfs } = {}) {
         assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_undo()']);
         await app.emit('BeamCompTrackState', trackState({ canUndo: false }));
         assert.ok(button(app, 'Undo').disabled, 'the last step went');
+    });
+}
+
+// ----- The mouse mode (ADR-0070) ------------------------------------------------------------------------------------
+
+function sectionTitles(app) {
+    return app.queryAll('.bc-section-title').map(textOf);
+}
+
+// The Free camera toggle sits in the toolbar and names its state; with the mode on the place row is the mouse's (no
+// Checkpoint here, no Keys…), and off again it is the car's.
+export async function assertFreeCamera({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await app.emit('BeamCompTrackState', idleState());
+        const toggle = button(app, 'Free camera: off');
+        assert.ok(!toggle.classList.contains('bc-on'), 'off reads off');
+        let mark = world.lua.length;
+        await press(app, toggle);
+        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_mouse_toggle()']);
+        await openSession(app, trackState({ mouse: true }));
+        assert.ok(button(app, 'Free camera: on').classList.contains('bc-on'), 'on reads on');
+        assert.ok(sectionTitles(app).includes('Place with the mouse'));
+        assert.equal(buttonsNamed(app, 'Checkpoint here').length, 0, 'the car row went');
+        assert.equal(buttonsNamed(app, 'Keys…').length, 0, 'the mouse keys are not bound in the controls window');
+        assert.equal(buttonsNamed(app, 'Place at crosshair').length, 1);
+        mark = world.lua.length;
+        await pressButton(app, 'Free camera: on');
+        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_mouse_toggle()'], 'the same button ends it');
+        await app.emit('BeamCompTrackState', trackState({ mouse: false }));
+        assert.ok(sectionTitles(app).includes('Place from the car'));
+        assert.equal(buttonsNamed(app, 'Checkpoint here').length, 1, 'the car row is back');
+        assert.equal(buttonsNamed(app, 'Place at crosshair').length, 0);
+    });
+}
+
+// The mouse's row: Set start and Set finish arm the next click (a second press is GE's to disarm), the armed one shows
+// it, Set finish only on a sprint and only with a start; Place at crosshair places right away; the hint follows the arm.
+export async function assertMouseRow({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await openSession(app, trackState({ mouse: true }));
+        assert.equal(buttonsNamed(app, 'Set finish').length, 0, 'a circuit has no finish to arm');
+        let mark = world.lua.length;
+        await pressButton(app, 'Set start');
+        await pressButton(app, 'Place at crosshair');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_arm('start')", 'beamcomp_init.track_crosshair()']);
+        await app.emit('BeamCompTrackState', trackState({ mouse: true, armed: 'start' }));
+        assert.ok(button(app, 'Set start').classList.contains('bc-armed'), 'the armed start shows');
+        assert.equal(textOf(app.query('.bc-mouse-hint')), 'Click where the start goes.');
+        await app.emit('BeamCompTrackState', trackState({ mouse: true, kind: 'sprint', hasStart: false, course: [],
+            selected: null, knobs: undefined }));
+        assert.ok(button(app, 'Set finish').disabled, 'no finish before the start');
+        assert.ok(!button(app, 'Set start').classList.contains('bc-armed'), 'nothing armed');
+        await app.emit('BeamCompTrackState', trackState({ mouse: true, kind: 'sprint' }));
+        mark = world.lua.length;
+        await pressButton(app, 'Set finish');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_arm('finish')"]);
+        await app.emit('BeamCompTrackState', trackState({ mouse: true, kind: 'sprint', armed: 'finish' }));
+        assert.ok(button(app, 'Set finish').classList.contains('bc-armed'), 'the armed finish shows');
+        assert.equal(textOf(app.query('.bc-mouse-hint')), 'Click where the finish goes.');
+        await app.emit('BeamCompTrackState', trackState({ mouse: true, mouseKeys: false }));
+        assert.ok(app.texts().includes('The click and the keys are not available. Use Place at crosshair.'),
+            'without the action map the line says what still works');
+    });
+}
+
+// A control as a key line writes it ('ctrl z' -> 'Ctrl+Z').
+function controlLabel(control) {
+    return control.split(/\s+/).map(part => part.charAt(0).toUpperCase() + part.slice(1)).join('+');
+}
+
+// The key line names exactly the keys the shipped input map binds, read from the file that ships (not from the panel).
+export async function assertMouseKeyLine({ vfs } = {}) {
+    const shipped = JSON.parse(fs.readFileSync(
+        path.join(REPO_DIR, 'client/settings/inputmaps/keyboard_beamcomp_trackmouse.json'), 'utf8'));
+    const expected = Object.fromEntries(shipped.bindings.map(binding => [binding.action, controlLabel(binding.control)]));
+    await withPanel({ vfs }, async ({ app }) => {
+        await openSession(app, trackState({ mouse: true }));
+        const line = textOf(app.query('.bc-keys'));
+        assert.equal(line, `Keys: ${expected.beamcompTrackMouseDelete} deletes the selected gate, `
+            + `${expected.beamcompTrackMouseUndo} undoes, ${expected.beamcompTrackMouseCrosshair} places at the crosshair.`);
     });
 }
 

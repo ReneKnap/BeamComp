@@ -25,6 +25,19 @@ export const TIPS = {
     placeFinish: 'Put the finish at your car. Ends the driven line.',
     keys: 'The keys that do the same as the three buttons, so you can place while driving.',
     bindKeys: 'Open the window where these keys are set.',
+    freeCamera({ mouse }) {
+        return mouse ? 'Back to the car.' : 'Fly the free camera over the map and place the gates with the mouse.';
+    },
+    armStart({ armed }) {
+        return armed === 'start' ? 'The next click in the world sets the start. Click here again to stop.'
+            : 'The next click in the world sets the start.';
+    },
+    armFinish({ armed }) {
+        return armed === 'finish' ? 'The next click in the world sets the finish. Click here again to stop.'
+            : 'The next click in the world sets the finish.';
+    },
+    placeCrosshair: 'Place a gate, or the armed start or finish, where the crosshair points.',
+    mouseKeys: 'These keys work while the free camera is on.',
     width: 'How wide the next checkpoints are, in meters.',
     recording: 'The line you drive is recorded from the start on. The computer drivers can follow it.',
     stopRecording: 'Stop recording the driven line. A circuit\'s line is closed back to the start.',

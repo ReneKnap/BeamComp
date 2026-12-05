@@ -11,9 +11,9 @@ import { createWorld } from '../lib/world.mjs';
 import { loadUiModule, mountVueApp } from '../lib/vue.mjs';
 import { appFolderPath, REPO_DIR } from '../lib/vfs.mjs';
 import {
-    assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertHookGuard, assertKeyLine, assertMountLine,
-    assertNameVerdict, assertNewTrack, assertPlacing, assertSave, assertSavedList, assertSettings, assertToGrid,
-    assertTypingGuard, assertTypingGuardFallback, assertUndo, UI_BUILD,
+    assertCloseAndStartOver, assertFieldKeepsTyping, assertFreeCamera, assertGates, assertHookGuard, assertKeyLine,
+    assertMountLine, assertMouseKeyLine, assertMouseRow, assertNameVerdict, assertNewTrack, assertPlacing, assertSave,
+    assertSavedList, assertSettings, assertToGrid, assertTypingGuard, assertTypingGuardFallback, assertUndo, UI_BUILD,
 } from './track.checks.mjs';
 import { APP } from './track.fixtures.mjs';
 
@@ -72,6 +72,41 @@ test('a number field keeps what the admin types and shows GE\'s answer after it'
 
 test('undo: greyed out with nothing to undo, one call to GE when there is', async () => {
     await assertUndo();
+});
+
+test('the Free camera toggle names its state, and the place row follows the mode', async () => {
+    await assertFreeCamera();
+});
+
+test("the mouse's row: Set start and Set finish arm, Place at crosshair places, the hint follows the arm", async () => {
+    await assertMouseRow();
+});
+
+test('the mouse key line names the keys the shipped input map binds', async () => {
+    await assertMouseKeyLine();
+});
+
+test('the mouse keys are the same in the panel, the action file, both input maps and GE', async () => {
+    const { MOUSE_CLICK, MOUSE_KEYS } = await loadUiModule(MODULE('keys.js'), { world: createWorld() });
+    const read = file => JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'client', file), 'utf8'));
+    const actions = read('lua/ge/extensions/core/input/actions/beamcomp_trackmouse.json');
+    const bound = Object.fromEntries([
+        ...read('settings/inputmaps/mouse_beamcomp_trackmouse.json').bindings,
+        ...read('settings/inputmaps/keyboard_beamcomp_trackmouse.json').bindings,
+    ].map(binding => [binding.action, binding.control]));
+    assert.equal(bound[MOUSE_CLICK.action], MOUSE_CLICK.control, 'the click');
+    assert.equal(actions[MOUSE_CLICK.action].onChange, 'if beamcomp_init then beamcomp_init.track_mouse_button(VALUE) end');
+    for (const key of MOUSE_KEYS) {
+        assert.equal(bound[key.action], key.control, `${key.what} on the shipped control`);
+        assert.equal(actions[key.action].onDown, `if beamcomp_init then beamcomp_init.track_mouse_key('${key.what}') end`);
+    }
+    assert.deepEqual(Object.keys(actions).sort(), [MOUSE_CLICK, ...MOUSE_KEYS].map(key => key.action).sort());
+    const initLua = fs.readFileSync(path.join(CLIENT_LUA, 'init.lua'), 'utf8');
+    assert.match(initLua, /^function M\.track_mouse_button\(value\)/m);
+    assert.match(initLua, /^function M\.track_mouse_key\(what\)/m);
+    const handlers = initLua.match(/^M\.tracks\.MOUSE_KEY_ACTIONS = \{([\s\S]*?)^\}/m)[1];
+    assert.deepEqual([...handlers.matchAll(/^ {4}([a-z]+) = function/gm)].map(match => match[1]),
+        MOUSE_KEYS.map(key => key.what), 'GE handles each key the panel names, in the same order');
 });
 
 test("the Undo help names the step GE would take back, and nothing once there is none", async () => {
@@ -150,8 +185,9 @@ test('the shipped copy carries no dash', async () => {
     const { KNOBS } = await loadUiModule(MODULE('track.js'), { world: createWorld() });
     const texts = [
         ...Object.values(TIPS).flatMap(entry => (typeof entry === 'function'
-            ? [entry({ dirty: true, overwriteArmed: true, undoWhat: 'move CP 2' }),
-                entry({ dirty: false, overwriteArmed: false, undoWhat: '' })]
+            ? [entry({ dirty: true, overwriteArmed: true, undoWhat: 'move CP 2', mouse: true, armed: 'start' }),
+                entry({ dirty: false, overwriteArmed: false, undoWhat: '', mouse: false, armed: 'finish' }),
+                entry({ dirty: false, overwriteArmed: false, undoWhat: '', mouse: false, armed: '' })]
             : [entry])),
         ...KNOBS.map(knob => knob.label),
     ];

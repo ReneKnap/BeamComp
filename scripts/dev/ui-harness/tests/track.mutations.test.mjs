@@ -7,8 +7,9 @@ import assert from 'node:assert/strict';
 import { createVfs } from '../lib/vfs.mjs';
 import { installDom } from '../lib/dom.mjs';
 import {
-    assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertKeyLine, assertMountLine, assertNameVerdict,
-    assertSave, assertSavedList, assertTypingGuard, assertTypingGuardFallback, assertUndo,
+    assertCloseAndStartOver, assertFieldKeepsTyping, assertFreeCamera, assertGates, assertKeyLine, assertMountLine,
+    assertMouseKeyLine, assertMouseRow, assertNameVerdict, assertSave, assertSavedList, assertTypingGuard,
+    assertTypingGuardFallback, assertUndo,
 } from './track.checks.mjs';
 
 await installDom();
@@ -169,6 +170,62 @@ const MUTATIONS = [
         find: "        callInit('track_undo');\n",
         replace: '',
         check: assertUndo,
+    },
+    {
+        what: 'the Free camera toggle does not name its state',
+        file: `${APP}/TrackEditor.vue`,
+        find: "{{ state.mouse ? 'Free camera: on' : 'Free camera: off' }}",
+        replace: 'Free camera',
+        check: assertFreeCamera,
+    },
+    {
+        what: 'the Free camera toggle asks GE for nothing',
+        file: `${APP}/track.js`,
+        find: "        callInit('track_mouse_toggle');\n",
+        replace: '',
+        check: assertFreeCamera,
+    },
+    {
+        what: 'the mouse mode keeps the car row',
+        file: `${APP}/PlaceSection.vue`,
+        find: '<div v-if="state.mouse" class="bc-row bc-place-row">',
+        replace: '<div v-if="false" class="bc-row bc-place-row">',
+        check: assertFreeCamera,
+    },
+    {
+        what: 'Set start arms the finish',
+        file: `${APP}/PlaceSection.vue`,
+        find: "@click=\"track.arm('start')\"",
+        replace: "@click=\"track.arm('finish')\"",
+        check: assertMouseRow,
+    },
+    {
+        what: 'an armed start does not show',
+        file: `${APP}/PlaceSection.vue`,
+        find: ":class=\"{ 'bc-armed': state.armed === 'start' }\"",
+        replace: ':class="{}"',
+        check: assertMouseRow,
+    },
+    {
+        what: 'Place at crosshair asks GE for nothing',
+        file: `${APP}/track.js`,
+        find: "        callInit('track_crosshair');\n",
+        replace: '',
+        check: assertMouseRow,
+    },
+    {
+        what: 'without the action map the key line still promises the keys',
+        file: `${APP}/PlaceSection.vue`,
+        find: "return state.value.mouseKeys ? mouseKeysLine() : 'The click and the keys are not available. Use Place at crosshair.';",
+        replace: 'return mouseKeysLine();',
+        check: assertMouseRow,
+    },
+    {
+        what: 'the key line names a key the input map does not ship',
+        file: `${APP}/keys.js`,
+        find: "control: 'ctrl z'",
+        replace: "control: 'ctrl y'",
+        check: assertMouseKeyLine,
     },
 ];
 

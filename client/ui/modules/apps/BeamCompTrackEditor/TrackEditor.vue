@@ -4,6 +4,8 @@
             <span class="bc-title">Track Editor</span>
             <button class="bc-mini bc-undo" :disabled="!state.canUndo" v-bc-tip="() => track.tip('undo')"
                 @click="track.undo()">Undo</button>
+            <button class="bc-mini bc-camera" :class="{ 'bc-on': state.mouse }" v-bc-tip="() => track.tip('freeCamera')"
+                @click="track.toggleMouse()">{{ state.mouse ? 'Free camera: on' : 'Free camera: off' }}</button>
         </div>
         <div class="bc-scroll">
             <TrackSection />
@@ -78,6 +80,8 @@ onMounted(() => {
   font-weight: 700; cursor: pointer; }
 .bc-close { background: #444; color: #ddd; }
 .bc-close.bc-armed { background: #a33; color: #fff; }
+/* The Free camera toggle shows its state in its color as well as in its words. */
+.bc-toolbar .bc-camera.bc-on { background: #1565c0; color: #fff; }
 
 /* The building blocks every section shares, in ONE block under the panel root (:deep reaches the sections), with the
    grid editor's look. */
