@@ -5,10 +5,12 @@
 -- The mode's click and keys are four actions of our own in the action map BeamCompTrackMouse
 -- (lua/ge/extensions/core/input/actions/beamcomp_trackmouse.json), bound by default in
 -- settings/inputmaps/mouse_beamcomp_trackmouse.json and keyboard_beamcomp_trackmouse.json. The map is pushed only while
--- the mode is on, and the node grabber and the vehicle triggers, which share the left mouse button, are blocked through
--- a filter group of our own while it is. Everything else here reads the world for the mode: the cursor's ray and its
--- point on the ground, the screen centre's, the cursor position, whether the UI has the mouse, whether a menu is open,
--- the mouse button's state. Every engine call is probed and guarded (ADR-0017): a missing one answers nil, never throws.
+-- the mode is on, plainly, as the big map pushes its own click: the UI takes a press over itself first, and a text
+-- field with the focus keeps its keys. The node grabber and the vehicle triggers, which share the left mouse button,
+-- are blocked through a filter group of our own while it is. Everything else here reads the world for the mode: the
+-- cursor's ray and its point on the ground, the screen centre's, the cursor position, whether the UI has the mouse,
+-- whether a menu is open, the mouse button's state. Every engine call is probed and guarded (ADR-0017): a missing one
+-- answers nil, never throws.
 --
 -- The pushed map and the filter group are engine state that outlives a GE Lua reload (ADR-0052), so M.state is only
 -- this load's record of them: init.lua releases both at unload and again, unconditionally, at load.
@@ -29,6 +31,11 @@ M.INPUTMAP_FILES = {
     "/settings/inputmaps/mouse_beamcomp_trackmouse.json",
     "/settings/inputmaps/keyboard_beamcomp_trackmouse.json",
 }
+
+-- How the map is pushed: plainly (o:push()), like the big map, whose panels stay clickable with button0 bound in its
+-- own map (freeroam/bigMapMode.lua), and the livery editor. pushActionMapHighestPriority (o:pushFirst()) puts a map
+-- ahead of the UI: it took every press on the panel in the owner's test (2026-12-05), so it is no fallback either.
+M.PUSH_CALL = "pushActionMap"
 
 -- The filter group, on the shared filter 0 every subsystem toggles its own group on (race/lock.lua).
 M.FILTER_ID = 0
@@ -135,21 +142,16 @@ local function push_map()
     if not found or not object then
         return {ok = false, why = "the engine has no " .. object_name}
     end
-    local via = "pushActionMapHighestPriority"
-    local push = global(via)
+    local push = global(M.PUSH_CALL)
     if type(push) ~= "function" then
-        via = "pushActionMap"
-        push = global(via)
-    end
-    if type(push) ~= "function" then
-        return {ok = false, why = "this game version has no pushActionMap"}
+        return {ok = false, why = "this game version has no " .. M.PUSH_CALL}
     end
     local ok, result = pcall(push, M.MAP)
     if not ok or result == false then
-        return {ok = false, why = via .. " failed: " .. tostring(result)}
+        return {ok = false, why = M.PUSH_CALL .. " failed: " .. tostring(result)}
     end
     M.state.pushed = true
-    return {ok = true, via = via}
+    return {ok = true, via = M.PUSH_CALL}
 end
 
 -- Pop the map, pushed or not: popping a map that is not on the stack is harmless (the game's own
@@ -225,7 +227,7 @@ function M.describe(report)
     local healthy = true
     local push = report.push
     if push.ok then
-        parts[#parts + 1] = "clicks and keys through " .. M.MAP .. "ActionMap (" .. push.via .. ")"
+        parts[#parts + 1] = "clicks and keys through " .. M.MAP .. "ActionMap (" .. push.via .. ", below the UI)"
     else
         healthy = false
         parts[#parts + 1] = "NO clicks or keys: " .. push.why .. " (Place at crosshair still works)"
@@ -330,7 +332,8 @@ function M.cursor_xy()
     return nil, nil, "none"
 end
 
--- Whether the UI has the mouse (the cursor is over a panel), or nil when this game version cannot say.
+-- Whether the UI has the mouse (the cursor is over a panel), or nil when this game version cannot say. The UI takes a
+-- press over itself before the pushed map, so a press that arrives while this is true is one that should not have.
 function M.ui_has_mouse()
     local get = global("getCEFFocusMouse")
     if type(get) ~= "function" then

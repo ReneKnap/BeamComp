@@ -6851,12 +6851,14 @@ M.tracks.MOUSE_CAMERA_GRACE = 0.5          -- seconds after the start before a m
 M.tracks.MOUSE_CAMERA_FRAMES = 3           -- frames in a row without the free camera that end it
 M.tracks.MOUSE_MISSED_RELEASE_FRAMES = 3   -- frames in a row ImGui reads the button up, once it read it down
 M.tracks.MOUSE_LINE_EVERY = 0.25           -- seconds between two press lines in the log
+M.tracks.MOUSE_UI_LINE_EVERY = 10.0        -- seconds between two lines about presses that reached the mode over the UI
 M.tracks.MOUSE_PUSH_EVERY = 0.1            -- seconds between panel pushes while a hold or a drag changes a gate
 
 -- The mode's state, rebuilt by every start and end. `keys`: the click and the keys reach us (the map was pushed).
 function M.tracks.mouse_state(on)
     return {on = on == true, armed = nil, gesture = nil, hover = nil, camera = nil, crosshair = nil, session = nil,
-        entered = 0, not_free = 0, keys = true, presses = 0, unlogged = 0, last_line = -math.huge, push_wait = 0}
+        entered = 0, not_free = 0, keys = true, presses = 0, unlogged = 0, last_line = -math.huge, push_wait = 0,
+        ui_presses = 0, ui_line_at = -math.huge}
 end
 M.tracks.mouse = M.tracks.mouse_state(false)
 
@@ -6912,10 +6914,10 @@ function M.tracks.mouse_on()
     local clause, healthy = M.trackinput.describe(report)
     local _, _, cursor_source = M.trackinput.cursor_xy()
     local cursor = cursor_source == "none" and "the ray's angles (no Canvas cursor call)" or cursor_source
-    local ui = M.trackinput.ui_has_mouse() == nil and "missing, presses over the window are not filtered"
-        or "getCEFFocusMouse"
-    log(healthy and "I" or "W", M.tracks.LOG_TAG, string.format("mouse mode on: %s; cursor from %s; UI filter %s",
-        clause, cursor, ui))
+    local ui = M.trackinput.ui_has_mouse() == nil and "cannot be told (no getCEFFocusMouse)"
+        or "is told by getCEFFocusMouse"
+    log(healthy and "I" or "W", M.tracks.LOG_TAG, string.format("mouse mode on: %s; cursor from %s; a press over the "
+        .. "UI %s", clause, cursor, ui))
     M.tracks.push_state()
 end
 
@@ -7090,8 +7092,7 @@ function M.tracks.mouse_press()
     mouse.presses = mouse.presses + 1
     local number = mouse.presses
     if M.trackinput.ui_has_mouse() then
-        M.tracks.mouse_line(string.format("mouse press %d: over the track editor's window, filtered, nothing placed",
-            number))
+        M.tracks.mouse_ui_press(number)
         return
     end
     if M.trackinput.menu_open() then
@@ -7144,6 +7145,22 @@ function M.tracks.mouse_press()
     mouse.gesture = gesture
     mouse.hover = nil
     M.tracks.push_state()
+end
+
+-- A press reached the mode while the UI had the mouse. The map is pushed below the UI, so none should: the UI takes a
+-- press over itself first. It changes nothing, and it is the proof line of the next test: the first at once, then at
+-- most one line every MOUSE_UI_LINE_EVERY seconds, with the count of the mode so far.
+function M.tracks.mouse_ui_press(number)
+    local mouse = M.tracks.mouse
+    mouse.ui_presses = mouse.ui_presses + 1
+    local now = os.clockhp()
+    if now - mouse.ui_line_at < M.tracks.MOUSE_UI_LINE_EVERY then
+        return
+    end
+    mouse.ui_line_at = now
+    log("W", M.tracks.LOG_TAG, string.format("mouse press %d reached the mouse mode over the UI (%d so far this mode): "
+        .. "ignored, nothing placed. The UI should have taken it, so the action map still comes before the UI", number,
+        mouse.ui_presses))
 end
 
 -- ImGui's reading of the left button, the net for a release that never arrived (it ended over the window, say): once
