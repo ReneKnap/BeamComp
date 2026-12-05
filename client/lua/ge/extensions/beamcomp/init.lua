@@ -6687,7 +6687,7 @@ function M.tracks.route_decision(gates, loop, record, requested, direction)
         straight = "from gate to gate"
     end
     return {source = "mixed", analysis = analysis, straight = straight, all_straight = all_straight,
-        note = all_straight and "no road reaches the track, so they drive straight from gate to gate"
+        note = all_straight and "no road joins any two checkpoints, so they drive straight from gate to gate"
             or ("no road joins every checkpoint, so they drive straight " .. straight)}
 end
 
