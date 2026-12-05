@@ -2,7 +2,7 @@
     <div v-if="state.active" class="bc-section">
         <div class="bc-section-title">{{ state.mouse ? 'Place with the mouse' : 'Place from the car' }}</div>
         <!-- Every new gate goes after the last: the first is the start, and on a sprint the newest is the finish
-             (ADR-0069 amendment 2026-12-05). With the free camera on the row is the mouse's, else the car's. -->
+             (ADR-0069 amendment 2026-12-05). The row is the way Place with names (TrackEditor.vue). -->
         <template v-if="state.mouse">
             <div class="bc-row bc-place-row">
                 <button class="bc-mini" v-bc-tip="() => track.tip('placeCrosshair')"
@@ -36,9 +36,9 @@
 </template>
 
 <script setup>
-// Placing: from the car (Place gate, and the key that does the same while driving), or, with the free camera on, with
-// the mouse (ADR-0070: a click, Place at crosshair, the mode's fixed keys). Both put the next gate after the last, and
-// share the width of the next gates and the driven line being recorded.
+// Placing: with the mouse (ADR-0070: a click, Place at crosshair, the mode's fixed keys; the default) or from the car
+// (Place gate, and the key that does the same while driving). Both put the next gate after the last, and share the
+// width of the next gates and the driven line being recorded.
 import { inject } from 'vue';
 import { vBcTip } from '../BeamCompShared/tips.js';
 import { TRACK_KEY, WIDTH_STEPS } from './track.js';

@@ -11,8 +11,8 @@ import { createWorld } from '../lib/world.mjs';
 import { loadUiModule, mountVueApp } from '../lib/vue.mjs';
 import { appFolderPath, REPO_DIR } from '../lib/vfs.mjs';
 import {
-    assertCloseAndStartOver, assertFieldKeepsTyping, assertFreeCamera, assertGates, assertHookGuard, assertKeyLine,
-    assertMountLine, assertMouseKeyLine, assertMouseRow, assertNameVerdict, assertNewTrack, assertPlacing, assertSave,
+    assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertHookGuard, assertKeyLine, assertMountLine,
+    assertMouseKeyLine, assertMouseRow, assertNameVerdict, assertNewTrack, assertPlaceWith, assertPlacing, assertSave,
     assertSavedList, assertSettings, assertToGrid, assertTypingGuard, assertTypingGuardFallback, assertUndo, UI_BUILD,
 } from './track.checks.mjs';
 import { APP } from './track.fixtures.mjs';
@@ -74,8 +74,8 @@ test('undo: greyed out with nothing to undo, one call to GE when there is', asyn
     await assertUndo();
 });
 
-test('the Free camera toggle names its state, and the place row follows the mode', async () => {
-    await assertFreeCamera();
+test('the Place with switch shows both ways, lights the one GE names, and the place row follows it', async () => {
+    await assertPlaceWith();
 });
 
 test("the mouse's row: Place at crosshair places, nothing is armed, the hints say what a click does", async () => {
@@ -185,8 +185,8 @@ test('the shipped copy carries no dash', async () => {
     const { KNOBS } = await loadUiModule(MODULE('track.js'), { world: createWorld() });
     const texts = [
         ...Object.values(TIPS).flatMap(entry => (typeof entry === 'function'
-            ? [entry({ dirty: true, overwriteArmed: true, undoWhat: 'move CP 2', mouse: true }),
-                entry({ dirty: false, overwriteArmed: false, undoWhat: '', mouse: false })]
+            ? [entry({ dirty: true, overwriteArmed: true, undoWhat: 'move CP 2' }),
+                entry({ dirty: false, overwriteArmed: false, undoWhat: '' })]
             : [entry])),
         ...KNOBS.map(knob => knob.label),
     ];

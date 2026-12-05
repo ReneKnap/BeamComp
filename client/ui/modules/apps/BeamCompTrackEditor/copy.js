@@ -24,11 +24,10 @@ export const TIPS = {
         + 'recording the driven line.',
     placeKey: 'The key that does the same as Place gate, so you can place while driving.',
     bindKeys: 'Open the window where this key is set.',
-    freeCamera({ mouse }) {
-        return mouse ? 'Back to the car.' : 'Fly the free camera over the map and place the gates with the mouse.';
-    },
+    placeWithMouse: 'Fly the free camera over the map and place the gates with the mouse.',
+    placeWithCar: 'Place the gates where your car stands. The camera goes back to the car.',
     placeCrosshair: 'Place a gate where the crosshair points.',
-    mouseKeys: 'These keys work while the free camera is on.',
+    mouseKeys: 'These keys work while you place with the mouse.',
     width: 'How wide the next checkpoints are, in meters.',
     recording: 'Placing the start from the car records the line you drive from there. The computer drivers can follow '
         + 'it.',

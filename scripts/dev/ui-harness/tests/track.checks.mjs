@@ -288,26 +288,36 @@ function sectionTitles(app) {
     return app.queryAll('.bc-section-title').map(textOf);
 }
 
-// The Free camera toggle sits in the toolbar and names its state; with the mode on the place row is the mouse's (no
-// Place gate, no Keys…), and off again it is the car's.
-export async function assertFreeCamera({ vfs } = {}) {
+// The lit button of the Place with switch.
+function litWay(app) {
+    return app.queryAll('.bc-modebar .bc-seg button').filter(element => element.classList.contains('on')).map(textOf);
+}
+
+// The Place with switch sits under the toolbar with both ways always in view, the one GE says stands lit, with or
+// without a session. Each button asks GE for its own way; with the mouse the place row is the mouse's (no Place gate,
+// no Keys…), with the car it is the car's.
+export async function assertPlaceWith({ vfs } = {}) {
     await withPanel({ vfs }, async ({ app, world }) => {
         await app.emit('BeamCompTrackState', idleState());
-        const toggle = button(app, 'Free camera: off');
-        assert.ok(!toggle.classList.contains('bc-on'), 'off reads off');
+        assert.equal(textOf(app.query('.bc-modebar > span')), 'Place with');
+        assert.deepEqual(litWay(app), ['Car'], 'no mouse mode: Car is lit');
+        assert.equal(app.texts().filter(text => /Free camera/.test(text)).length, 0, 'the old toggle is gone');
         let mark = world.lua.length;
-        await press(app, toggle);
-        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_mouse_toggle()']);
+        await pressButton(app, 'Mouse');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_place_with('mouse')"]);
         await openSession(app, trackState({ mouse: true }));
-        assert.ok(button(app, 'Free camera: on').classList.contains('bc-on'), 'on reads on');
+        assert.deepEqual(litWay(app), ['Mouse'], 'the mouse mode: Mouse is lit');
         assert.ok(sectionTitles(app).includes('Place with the mouse'));
         assert.equal(buttonsNamed(app, 'Place gate').length, 0, 'the car row went');
         assert.equal(buttonsNamed(app, 'Keys…').length, 0, 'the mouse keys are not bound in the controls window');
         assert.equal(buttonsNamed(app, 'Place at crosshair').length, 1);
         mark = world.lua.length;
-        await pressButton(app, 'Free camera: on');
-        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_mouse_toggle()'], 'the same button ends it');
+        await pressButton(app, 'Car');
+        await pressButton(app, 'Mouse');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_place_with('car')",
+            "beamcomp_init.track_place_with('mouse')"], 'each button names its own way, the lit one too');
         await app.emit('BeamCompTrackState', trackState({ mouse: false }));
+        assert.deepEqual(litWay(app), ['Car']);
         assert.ok(sectionTitles(app).includes('Place from the car'));
         assert.equal(buttonsNamed(app, 'Place gate').length, 1, 'the car row is back');
         assert.equal(buttonsNamed(app, 'Place at crosshair').length, 0);

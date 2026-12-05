@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import { createVfs } from '../lib/vfs.mjs';
 import { installDom } from '../lib/dom.mjs';
 import {
-    assertCloseAndStartOver, assertFieldKeepsTyping, assertFreeCamera, assertGates, assertKeyLine, assertMountLine,
-    assertMouseKeyLine, assertMouseRow, assertNameVerdict, assertPlacing, assertSave, assertSavedList, assertTypingGuard,
+    assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertKeyLine, assertMountLine, assertMouseKeyLine,
+    assertMouseRow, assertNameVerdict, assertPlaceWith, assertPlacing, assertSave, assertSavedList, assertTypingGuard,
     assertTypingGuardFallback, assertUndo,
 } from './track.checks.mjs';
 
@@ -186,25 +186,25 @@ const MUTATIONS = [
         check: assertUndo,
     },
     {
-        what: 'the Free camera toggle does not name its state',
+        what: 'the switch lights Mouse while the car places',
         file: `${APP}/TrackEditor.vue`,
-        find: "{{ state.mouse ? 'Free camera: on' : 'Free camera: off' }}",
-        replace: 'Free camera',
-        check: assertFreeCamera,
+        find: ':class="{ on: state.mouse }"',
+        replace: ':class="{ on: !state.mouse }"',
+        check: assertPlaceWith,
     },
     {
-        what: 'the Free camera toggle asks GE for nothing',
+        what: 'every button of the switch asks for the mouse',
         file: `${APP}/track.js`,
-        find: "        callInit('track_mouse_toggle');\n",
-        replace: '',
-        check: assertFreeCamera,
+        find: "callInit('track_place_with', mode);",
+        replace: "callInit('track_place_with', 'mouse');",
+        check: assertPlaceWith,
     },
     {
         what: 'the mouse mode keeps the car row',
         file: `${APP}/PlaceSection.vue`,
         find: '<template v-if="state.mouse">',
         replace: '<template v-if="false">',
-        check: assertFreeCamera,
+        check: assertPlaceWith,
     },
     {
         what: 'Place at crosshair asks GE for nothing',

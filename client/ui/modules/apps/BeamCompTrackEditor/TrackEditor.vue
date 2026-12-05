@@ -4,8 +4,16 @@
             <span class="bc-title">Track Editor</span>
             <button class="bc-mini bc-undo" :disabled="!state.canUndo" v-bc-tip="() => track.tip('undo')"
                 @click="track.undo()">Undo</button>
-            <button class="bc-mini bc-camera" :class="{ 'bc-on': state.mouse }" v-bc-tip="() => track.tip('freeCamera')"
-                @click="track.toggleMouse()">{{ state.mouse ? 'Free camera: on' : 'Free camera: off' }}</button>
+        </div>
+        <!-- How gates are placed, both ways always in view; GE says which stands (ADR-0070 amendment 2026-12-05). -->
+        <div class="bc-modebar">
+            <span>Place with</span>
+            <div class="bc-seg">
+                <button :class="{ on: state.mouse }" v-bc-tip="() => track.tip('placeWithMouse')"
+                    @click="track.placeWith('mouse')">Mouse</button>
+                <button :class="{ on: !state.mouse }" v-bc-tip="() => track.tip('placeWithCar')"
+                    @click="track.placeWith('car')">Car</button>
+            </div>
         </div>
         <div class="bc-scroll">
             <TrackSection />
@@ -80,8 +88,10 @@ onMounted(() => {
   font-weight: 700; cursor: pointer; }
 .bc-close { background: #444; color: #ddd; }
 .bc-close.bc-armed { background: #a33; color: #fff; }
-/* The Free camera toggle shows its state in its color as well as in its words. */
-.bc-toolbar .bc-camera.bc-on { background: #1565c0; color: #fff; }
+/* The Place with switch: a bar of its own under the toolbar, its two buttons the panel's segmented ones. */
+.bc-modebar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+  border-bottom: 1px solid rgba(255,255,255,0.12); }
+.bc-modebar > span { flex: 0 0 auto; color: #cdd; }
 
 /* The building blocks every section shares, in ONE block under the panel root (:deep reaches the sections), with the
    grid editor's look. */

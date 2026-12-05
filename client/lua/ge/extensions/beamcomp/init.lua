@@ -6250,7 +6250,7 @@ M.tracks.EXITS = {
 
 -- The mouse mode's own ways out, the editor staying open: what each does with the camera.
 M.tracks.MOUSE_EXITS = {
-    button = M.gridcam.TO_VEHICLE,   -- the Free camera button: back to the car
+    car = M.gridcam.TO_VEHICLE,      -- Place with: Car, back to the car
     camera = M.gridcam.DROP,         -- the player or the game left the free camera (Shift+C, a local spawn, the big map)
 }
 
@@ -6261,6 +6261,7 @@ M.tracks.keys_registered = 0
 M.tracks.key_pressed = {}    -- what -> os.clockhp() of its last press
 M.tracks.push_wait = 0
 M.tracks.last_result = nil   -- the server's answer to this client's last save or delete, for the panel
+M.tracks.seen_session = nil  -- the editor session the default mode last looked at (M.tracks.session_step)
 
 -- Ask the server for the current map's tracks. `target` names who asked, for the log line.
 function M.tracks.request_list(target)
@@ -6486,7 +6487,8 @@ function M.tracks.race_is_on()
 end
 
 -- Open the track editor (/trackui, the setup panel's New track… and Edit track…). `race_id` names a custom track to
--- load, nil keeps the session as it is. Refused during a race, with a line saying why.
+-- load, nil keeps the session as it is. Refused during a race, with a line saying why. An editor that was closed opens
+-- in the mouse mode (ADR-0070 amendment 2026-12-05): placing with the mouse is the default.
 function M.tracks.open(race_id)
     if M.tracks.race_is_on() then
         notice.say("The track editor opens between races only.", "warning")
@@ -6497,6 +6499,7 @@ function M.tracks.open(race_id)
         M.close_grid_editor("to_track")
     end
     setup.step_aside("track")
+    local was_open = M.state.track_editor_open
     M.state.track_editor_open = true
     M.uilayout.ensure_visible("beamCompTrackEditor")
     M.tracks.request_list("trackui")
@@ -6517,6 +6520,9 @@ function M.tracks.open(race_id)
         M.tracks.fetch(name, "editor")
     end
     log("I", M.tracks.LOG_TAG, "track editor opened" .. (name and (" on track '" .. name .. "'") or ""))
+    if not was_open then
+        M.tracks.mouse_on()
+    end
     M.tracks.push_state()
 end
 
@@ -6729,9 +6735,31 @@ function M.tracks.step_waiting()
     end
 end
 
--- Every frame: the waits, the mouse mode, and the driven line while it is recorded.
+-- Mouse is the default (ADR-0070 amendment 2026-12-05): a session that starts with a track on it (a load, Edit track…'s
+-- record arriving) turns the mouse mode on, or, with the mode on, puts the camera over its start. Watched, never called
+-- by the loader, like the grid editor's session starts (race/gridcam.lua), so a way of loading added later is covered
+-- too. A session that starts empty (New) leaves the mode and the camera where they are: it starts where you are.
+function M.tracks.session_step()
+    local editor = M.trackeditor.state
+    if editor.session == M.tracks.seen_session then
+        return
+    end
+    M.tracks.seen_session = editor.session
+    if not M.state.track_editor_open or not editor.active or #editor.gates == 0 or M.tracks.race_is_on() then
+        return
+    end
+    if not M.tracks.mouse.on then
+        M.tracks.mouse_on()
+        return
+    end
+    local target, forward, what = M.tracks.mouse_target()
+    M.gridcam.to_point(target, forward, "track loaded", what, M.tracks.LOG_TAG)
+end
+
+-- Every frame: the waits, the default mode, the mouse mode, and the driven line while it is recorded.
 function M.tracks.step(dt)
     M.tracks.step_waiting()
+    M.tracks.session_step()
     M.tracks.mouse_step(dt)
     local editor = M.trackeditor.state
     if not editor.active or not editor.recording or M.state.race then
@@ -6834,7 +6862,8 @@ function M.tracks.unregister_keys()
 end
 
 -- ----- the mouse mode (ADR-0070) ------------------------------------------------------------------------------
--- The Free camera button flies the game's own free camera over the map. A left click on the ground sets a gate after
+-- Place with: Mouse flies the game's own free camera over the map; it is the default whenever the editor opens or a
+-- track is loaded (M.tracks.session_step), and Place with: Car ends it. A left click on the ground sets a gate after
 -- the last (the first is the start, on a sprint the newest is the finish), and holding while moving the mouse turns it
 -- (left, right) and sets its width (up, down); a click picks a gate, a drag moves it, a drag on a post of the selected
 -- gate turns and widens it, a click on the line between two gates inserts one there. Delete, Ctrl+Z and Enter (place at
@@ -7475,13 +7504,21 @@ function M.track_undo()
     M.tracks.push_state()
 end
 
--- The Free camera button: the mouse mode on, or off with the camera back in the car.
-function M.track_mouse_toggle()
-    if M.tracks.mouse.on then
-        M.tracks.mouse_off("button", M.tracks.MOUSE_EXITS.button)
+-- The panel's Place with switch: "mouse" starts the mouse mode, "car" ends it with the camera back in the car. The way
+-- that already stands is left as it is, so a press on the lit button changes nothing; the push answers either way.
+function M.track_place_with(mode)
+    if mode == "mouse" then
+        if not M.tracks.mouse.on then
+            M.tracks.mouse_on()
+        end
+    elseif mode == "car" then
+        if M.tracks.mouse.on then
+            M.tracks.mouse_off("car", M.tracks.MOUSE_EXITS.car)
+        end
     else
-        M.tracks.mouse_on()
+        log("W", M.tracks.LOG_TAG, "place with '" .. tostring(mode) .. "': no such way of placing")
     end
+    M.tracks.push_state()
 end
 
 -- Place at the crosshair (the panel's button and Enter): a new gate where the screen centre meets the ground, with the
@@ -7491,7 +7528,7 @@ function M.track_crosshair()
         return
     end
     if not M.tracks.mouse.on then
-        notice.say("Switch the free camera on first.", "warning")
+        notice.say("Choose Place with: Mouse first.", "warning")
         return
     end
     local camera = M.trackinput.camera()

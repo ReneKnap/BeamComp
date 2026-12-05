@@ -188,9 +188,10 @@ export function createTrackEditor() {
 
     // ---- the mouse mode (ADR-0070) ---------------------------------------------------------------------------------
 
-    // The Free camera button: GE starts or ends the mode and says which in the next push.
-    function toggleMouse() {
-        callInit('track_mouse_toggle');
+    // The Place with switch: 'mouse' or 'car', each button its own way, so a stale state can never invert it. GE starts
+    // or ends the mouse mode and says which stands in the next push.
+    function placeWith(mode) {
+        callInit('track_place_with', mode);
     }
 
     function placeCrosshair() {
@@ -310,14 +311,13 @@ export function createTrackEditor() {
             dirty: state.value.active && state.value.dirty,
             overwriteArmed: !!armedSave.value,
             undoWhat: state.value.canUndo ? state.value.undoWhat : '',
-            mouse: !!state.value.mouse,
         });
     }
 
     return {
         state, tracks, listKnown, keyLabels, form, armedLoad, armedDelete, armedSave, armedClose, armedNew,
         onState, onList, onBindings, onNameVerdict, newTrack, startOver, loadTrack, deleteTrack, setMeta, place,
-        setWidth, stopRecording, openKeys, toggleMouse, placeCrosshair, selectGate, stepGate, setKnob, stepKnob,
+        setWidth, stopRecording, openKeys, placeWith, placeCrosshair, selectGate, stepGate, setKnob, stepKnob,
         deleteGate, insertGate, undo, checkName, nameProblem, canSave, save, saveLabel, canGoToGrid, toGrid, close,
         requestData, tip,
     };
