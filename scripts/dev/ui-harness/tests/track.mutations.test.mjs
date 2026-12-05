@@ -8,7 +8,7 @@ import { createVfs } from '../lib/vfs.mjs';
 import { installDom } from '../lib/dom.mjs';
 import {
     assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertKeyLine, assertMountLine, assertNameVerdict,
-    assertSave, assertSavedList, assertTypingGuard, assertTypingGuardFallback,
+    assertSave, assertSavedList, assertTypingGuard, assertTypingGuardFallback, assertUndo,
 } from './track.checks.mjs';
 
 await installDom();
@@ -155,6 +155,20 @@ const MUTATIONS = [
         find: ":disabled=\"selectedKind() === 'start'\"",
         replace: ':disabled="false"',
         check: assertGates,
+    },
+    {
+        what: 'Undo is offered with nothing to undo',
+        file: `${APP}/TrackEditor.vue`,
+        find: ':disabled="!state.canUndo"',
+        replace: ':disabled="!state.active"',
+        check: assertUndo,
+    },
+    {
+        what: 'Undo asks GE for nothing',
+        file: `${APP}/track.js`,
+        find: "        callInit('track_undo');\n",
+        replace: '',
+        check: assertUndo,
     },
 ];
 

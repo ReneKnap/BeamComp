@@ -35,7 +35,7 @@ export const WIDTH_STEPS = { coarse: 1, fine: 0.5 };
 const EMPTY_STATE = {
     active: false, open: false, name: '', savedName: null, kind: 'circuit', laps: 3, aiRoute: 'road', width: 12,
     recording: false, linePoints: 0, hasLine: false, hasStart: false, course: [], selected: null, knobs: null,
-    dirty: false, problems: [], keys: false, result: null,
+    dirty: false, problems: [], keys: false, result: null, canUndo: false, undoWhat: '',
 };
 
 // A value rounded for a field: at most two decimals, no trailing zeros.
@@ -219,6 +219,11 @@ export function createTrackEditor() {
         callInit('track_insert_gate');
     }
 
+    // The newest change to the course goes back (GE keeps the steps).
+    function undo() {
+        callInit('track_undo');
+    }
+
     // ---- saving --------------------------------------------------------------------------------------------------
 
     // Ask GE to judge the Save field's text (UI -> GE -> BeamCompTrackName). Called on every input in the field and
@@ -292,13 +297,14 @@ export function createTrackEditor() {
         return tipText(key, {
             dirty: state.value.active && state.value.dirty,
             overwriteArmed: !!armedSave.value,
+            undoWhat: state.value.canUndo ? state.value.undoWhat : '',
         });
     }
 
     return {
         state, tracks, listKnown, keyLabels, form, armedLoad, armedDelete, armedSave, armedClose, armedNew,
         onState, onList, onBindings, onNameVerdict, newTrack, startOver, loadTrack, deleteTrack, setMeta, place,
-        setWidth, stopRecording, openKeys, selectGate, stepGate, setKnob, stepKnob, deleteGate, insertGate,
+        setWidth, stopRecording, openKeys, selectGate, stepGate, setKnob, stepKnob, deleteGate, insertGate, undo,
         checkName, nameProblem, canSave, save, saveLabel, canGoToGrid, toGrid, close, requestData, tip,
     };
 }

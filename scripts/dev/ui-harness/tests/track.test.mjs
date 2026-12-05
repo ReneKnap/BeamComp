@@ -13,7 +13,7 @@ import { appFolderPath, REPO_DIR } from '../lib/vfs.mjs';
 import {
     assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertHookGuard, assertKeyLine, assertMountLine,
     assertNameVerdict, assertNewTrack, assertPlacing, assertSave, assertSavedList, assertSettings, assertToGrid,
-    assertTypingGuard, assertTypingGuardFallback, UI_BUILD,
+    assertTypingGuard, assertTypingGuardFallback, assertUndo, UI_BUILD,
 } from './track.checks.mjs';
 import { APP } from './track.fixtures.mjs';
 
@@ -68,6 +68,19 @@ test('the gates: select, step, the knobs, delete and insert', async () => {
 
 test('a number field keeps what the admin types and shows GE\'s answer after it', async () => {
     await assertFieldKeepsTyping();
+});
+
+test('undo: greyed out with nothing to undo, one call to GE when there is', async () => {
+    await assertUndo();
+});
+
+test("the Undo help names the step GE would take back, and nothing once there is none", async () => {
+    const { createTrackEditor } = await loadUiModule(MODULE('track.js'), { world: createWorld() });
+    const track = createTrackEditor();
+    track.onState({ active: true, canUndo: true, undoWhat: 'move CP 2' });
+    assert.equal(track.tip('undo'), 'Undo the last change: move CP 2.');
+    track.onState({ active: true, canUndo: false, undoWhat: 'move CP 2' });
+    assert.equal(track.tip('undo'), 'Undo the last change.');
 });
 
 test("the track's own settings apply as they change", async () => {
@@ -137,7 +150,8 @@ test('the shipped copy carries no dash', async () => {
     const { KNOBS } = await loadUiModule(MODULE('track.js'), { world: createWorld() });
     const texts = [
         ...Object.values(TIPS).flatMap(entry => (typeof entry === 'function'
-            ? [entry({ dirty: true, overwriteArmed: true }), entry({ dirty: false, overwriteArmed: false })]
+            ? [entry({ dirty: true, overwriteArmed: true, undoWhat: 'move CP 2' }),
+                entry({ dirty: false, overwriteArmed: false, undoWhat: '' })]
             : [entry])),
         ...KNOBS.map(knob => knob.label),
     ];

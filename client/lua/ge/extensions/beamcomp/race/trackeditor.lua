@@ -9,6 +9,11 @@
 -- offsets from that anchor: along and across its own heading, height, turn, and its width. The offsets are what
 -- the panel shows and types, so a knob reads 0 on a freshly placed gate; saving bakes them into the stored pose
 -- and loading starts every gate over from that pose.
+--
+-- Every change to the course is one step on the session's undo stack (M.undo): a snapshot of the start, the
+-- checkpoints, the finish and the selection from before the change. A run of changes to the same knob on the same
+-- gate is one step. A step that changed the driven line (a start or finish placed from the car) also keeps the line
+-- and the recording state, and gives them back.
 
 local M = {}
 
@@ -34,6 +39,9 @@ M.AUTO_STOP_DISTANCE = 100.0
 
 -- The driven line is drawn only near the car: past this it is not worth a draw call every frame.
 M.LINE_DRAW_REACH = 300.0
+
+-- How many changes the undo stack keeps; the oldest goes first.
+M.UNDO_LIMIT = 30
 
 -- (x, y, z) -> the surface height under (x, y), or nil. init.lua installs placement.ground_z; nil headless, and
 -- a moved gate then keeps the height it was placed at.
@@ -79,6 +87,7 @@ local function fresh_state(session)
         selected = nil,           -- {kind = "start" | "gate" | "finish", index}
         dirty = false,
         saving_version = nil,     -- the version the last record handed to the server was taken at
+        undo = {},                -- {what, snapshot, knob?, gate?}, the newest last
     }
 end
 
@@ -190,9 +199,125 @@ function M.selected_position()
     return nil
 end
 
-local function selected_gate()
+local function selected_entry()
     local position = M.selected_position()
-    return position and M.course()[position].gate or nil
+    return position and M.course()[position] or nil
+end
+
+local function selected_gate()
+    local entry = selected_entry()
+    return entry and entry.gate or nil
+end
+
+-- How an undo step names a gate: "the start", "CP 3", "the finish".
+local function step_name(entry)
+    if entry.kind == "start" then
+        return "the start"
+    end
+    if entry.kind == "finish" then
+        return "the finish"
+    end
+    return entry.label
+end
+
+-- ===== undo =====================================================================================================
+
+local function copy_gate(gate)
+    if not gate then
+        return nil
+    end
+    local anchor = gate.anchor
+    return {
+        anchor = {x = anchor.x, y = anchor.y, z = anchor.z, h = anchor.h},
+        lift = gate.lift,
+        along = gate.along,
+        across = gate.across,
+        height = gate.height,
+        turn = gate.turn,
+        w = gate.w,
+        moved_z = gate.moved_z,
+    }
+end
+
+local function copy_point(point)
+    return point and {x = point.x, y = point.y, z = point.z} or nil
+end
+
+-- The course as it stands, as copies: what one undo step gives back. `with_line` keeps the driven line and the
+-- recording state too, for a step that changes them.
+local function snapshot(with_line)
+    local state = M.state
+    local snap = {
+        start = copy_gate(state.start),
+        finish = copy_gate(state.finish),
+        gates = {},
+        selected = state.selected and {kind = state.selected.kind, index = state.selected.index} or nil,
+    }
+    for i, gate in ipairs(state.gates) do
+        snap.gates[i] = copy_gate(gate)
+    end
+    if with_line then
+        snap.line = {}
+        for i, point in ipairs(state.line) do
+            snap.line[i] = copy_point(point)
+        end
+        snap.recording = state.recording
+        snap.travelled = state.travelled
+        snap.last_position = copy_point(state.last_position)
+    end
+    return snap
+end
+
+-- Put a snapshot back. A selection the course no longer has (the kind changed since) falls back to the start.
+local function restore(snap)
+    local state = M.state
+    state.start = snap.start
+    state.finish = snap.finish
+    state.gates = snap.gates
+    state.selected = snap.selected
+    if snap.line then
+        state.line = snap.line
+        state.recording = snap.recording
+        state.travelled = snap.travelled
+        state.last_position = snap.last_position
+    end
+    if not M.selected_position() then
+        state.selected = state.start and {kind = "start", index = 0} or nil
+    end
+end
+
+-- Push one undo step: the course from before the change `what` is about to make. `options.line` keeps the driven
+-- line with it; `options.knob` and `options.gate` mark a knob change, which the next change of the same knob on the
+-- same gate joins (continues_knob_run).
+local function record(what, options)
+    options = options or {}
+    local stack = M.state.undo
+    stack[#stack + 1] = {what = what, snapshot = snapshot(options.line), knob = options.knob, gate = options.gate}
+    if #stack > M.UNDO_LIMIT then
+        table.remove(stack, 1)
+    end
+end
+
+-- Whether a change of `knob` on `gate` continues the run the newest step started. Any other step, and an undo,
+-- end the run: the gate is compared by its table, and a restored course is made of copies.
+local function continues_knob_run(knob, gate)
+    local top = M.state.undo[#M.state.undo]
+    return top ~= nil and top.knob == knob and top.gate == gate
+end
+
+-- Undo the newest step. Returns true plus what it undid, or nil plus why not.
+function M.undo()
+    local state = M.state
+    if not state.active then
+        return nil, "Open or start a track first."
+    end
+    local step = table.remove(state.undo)
+    if not step then
+        return nil, "Nothing to undo."
+    end
+    restore(step.snapshot)
+    changed()
+    return true, step.what
 end
 
 -- ===== the session ==============================================================================================
@@ -276,6 +401,7 @@ function M.place(what, pose)
         return nil, "Open or start a track first."
     end
     if what == "start" then
+        record("set the start", {line = true})
         state.start = new_gate(pose, state.width)
         state.selected = {kind = "start", index = 0}
         start_recording(pose)
@@ -286,6 +412,7 @@ function M.place(what, pose)
         return nil, "Set the start first."
     end
     if what == "checkpoint" then
+        record("place CP " .. (#state.gates + 1))
         state.gates[#state.gates + 1] = new_gate(pose, state.width)
         state.selected = {kind = "gate", index = #state.gates}
         changed()
@@ -295,6 +422,7 @@ function M.place(what, pose)
         if state.kind ~= "sprint" then
             return nil, "A circuit finishes on its start line. Switch the track to sprint for a finish of its own."
         end
+        record("set the finish", {line = true})
         state.finish = new_gate(pose, state.width)
         state.selected = {kind = "finish", index = 0}
         if state.recording then
@@ -388,11 +516,16 @@ function M.set_knob(knob, value)
     if not number or number ~= number then
         return nil, "Type a number."
     end
-    local gate = selected_gate()
-    if not gate then
+    local entry = selected_entry()
+    if not entry then
         return nil, "Select a gate first."
     end
+    local gate = entry.gate
     number = clamp(number, bounds)
+    local current = knob == "width" and gate.w or gate[knob]
+    if number ~= current and not continues_knob_run(knob, gate) then
+        record(knob .. " of " .. step_name(entry), {knob = knob, gate = gate})
+    end
     if knob == "width" then
         gate.w = number
     else
@@ -424,11 +557,13 @@ function M.delete_selected()
         return nil, "The start cannot be deleted. Set it again instead."
     end
     if selected.kind == "finish" then
+        record("delete the finish")
         state.finish = nil
         state.selected = #state.gates > 0 and {kind = "gate", index = #state.gates} or {kind = "start", index = 0}
         changed()
         return true
     end
+    record("delete CP " .. selected.index)
     table.remove(state.gates, selected.index)
     if selected.index > #state.gates then
         state.selected = #state.gates > 0 and {kind = "gate", index = #state.gates} or {kind = "start", index = 0}
@@ -467,6 +602,7 @@ function M.insert_after_selected(car_pose)
             lift = entry.gate.lift}
     end
     local insert_at = entry.kind == "start" and 1 or entry.index + 1
+    record("insert CP " .. insert_at)
     table.insert(state.gates, insert_at, new_gate(pose, (from.w + to.w) / 2))
     state.selected = {kind = "gate", index = insert_at}
     changed()
@@ -597,6 +733,8 @@ function M.summary()
             width = gate.w} or nil,
         dirty = state.dirty,
         problems = state.active and M.course_problems() or {},
+        canUndo = state.active and #state.undo > 0,
+        undoWhat = state.undo[#state.undo] and state.undo[#state.undo].what or nil,
     }
     return summary
 end

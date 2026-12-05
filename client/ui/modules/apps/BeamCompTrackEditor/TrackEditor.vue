@@ -2,6 +2,8 @@
     <div class="bc-track" data-bc-tip-root>
         <div class="bc-toolbar">
             <span class="bc-title">Track Editor</span>
+            <button class="bc-mini bc-undo" :disabled="!state.canUndo" v-bc-tip="() => track.tip('undo')"
+                @click="track.undo()">Undo</button>
         </div>
         <div class="bc-scroll">
             <TrackSection />
@@ -37,7 +39,7 @@ import TrackSection from './TrackSection.vue';
 
 const report = consoleReporter('track editor');
 const track = createTrackEditor();
-const { armedClose } = track;
+const { state, armedClose } = track;
 provide(TRACK_KEY, track);
 // Every field of the panel stops the game keys while it has the focus (typing.js), probed once per mount.
 const typingGuard = chooseTypingGuard();

@@ -6927,6 +6927,21 @@ function M.track_meta(field, value)
     end
 end
 
+-- The panel's Undo: the newest change to the course goes back. With nothing left it says so in the log only, the
+-- button is greyed out then anyway.
+function M.track_undo()
+    if not M.tracks.can_edit() then
+        return
+    end
+    local ok, result = M.trackeditor.undo()
+    if ok then
+        log("I", M.tracks.LOG_TAG, string.format("undone: %s (%d step(s) left)", result, #M.trackeditor.state.undo))
+    else
+        log("I", M.tracks.LOG_TAG, "nothing undone: " .. tostring(result))
+    end
+    M.tracks.push_state()
+end
+
 function M.track_stop_recording()
     if M.tracks.can_edit() then
         M.tracks.answer(M.trackeditor.stop_recording())

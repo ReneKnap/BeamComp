@@ -258,6 +258,24 @@ export async function assertGates({ vfs } = {}) {
     });
 }
 
+// Undo sits in the toolbar: greyed out while GE has nothing to undo (no session, or no change yet), one call to GE when
+// it has.
+export async function assertUndo({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await app.emit('BeamCompTrackState', idleState());
+        assert.ok(button(app, 'Undo').disabled, 'no session, nothing to undo');
+        await openSession(app);
+        assert.ok(button(app, 'Undo').disabled, 'no change yet');
+        await app.emit('BeamCompTrackState', trackState({ canUndo: true, undoWhat: 'turn of CP 2' }));
+        assert.ok(!button(app, 'Undo').disabled, 'a change to undo');
+        const mark = world.lua.length;
+        await pressButton(app, 'Undo');
+        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_undo()']);
+        await app.emit('BeamCompTrackState', trackState({ canUndo: false }));
+        assert.ok(button(app, 'Undo').disabled, 'the last step went');
+    });
+}
+
 // A number field is never rewritten while the admin types in it: a push in between (the line is recorded twice a
 // second) would throw the typed text away. A field without the focus follows every push.
 export async function assertFieldKeepsTyping({ vfs } = {}) {
