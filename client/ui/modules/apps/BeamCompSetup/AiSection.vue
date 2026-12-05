@@ -37,6 +37,11 @@
                     @pick="value => panel.pickTrackRoute(value)"
                 />
             </div>
+            <!-- GE's verdict for what Confirm would send now (ADR-0069 amendment 2026-12-05): which stretches the AI
+                 drive straight because no road reaches there. -->
+            <div v-if="panel.customRace() && routeVerdict.text()" class="bc-route-verdict">
+                {{ routeVerdict.text() }}
+            </div>
             <!-- "default" resolves to whatever Car (all) forces, so the head and the open option name it. -->
             <div v-bc-tip="() => panel.tip('aiCar')" class="bc-row">
                 <span>AI car</span>
@@ -77,6 +82,7 @@ import { ref } from 'vue';
 import { vBcTip } from '../BeamCompShared/tips.js';
 import { buildRosterPolicy, num } from './form.js';
 import { createLimitPreview } from './aiLimit.js';
+import { createTrackRouteVerdict } from './trackRoute.js';
 import { usePanel, useSetupHooks } from './panel.js';
 import AiAdvanced from './AiAdvanced.vue';
 import AiLineup from './AiLineup.vue';
@@ -84,7 +90,9 @@ import NumberField from './NumberField.vue';
 import SetupDropdown from './SetupDropdown.vue';
 
 const { panel, form } = usePanel();
-const limit = createLimitPreview({ panel, hooks: useSetupHooks() });
+const hooks = useSetupHooks();
+const limit = createLimitPreview({ panel, hooks });
+const routeVerdict = createTrackRouteVerdict({ panel, hooks });
 // The lineup list is collapsed by default (ADR-0047); Edit… is the only opener.
 const isLineupOpen = ref(false);
 

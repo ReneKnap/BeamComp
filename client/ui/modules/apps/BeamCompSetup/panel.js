@@ -782,7 +782,7 @@ export function createPanel(root) {
         prefetchConfigs, holdHint, lapsHint, serverHint, aiParamHint, tip, gridStale, confirmIdle, refresh,
         requestCarLists, editGrid, prepareRace, startRaceGo, canCancel, cancelRace, endRace, close, setDriverNames,
         resetUiLayout, formJson, customRace, trackRoute, trackRouteOpts, trackRouteLabel, pickTrackRoute,
-        openTrackEditor,
+        openTrackEditor, raceRequest,
     });
     panel.formats = createFormats({ panel, hooks });
     panel.roster = createRoster({ panel, hooks });

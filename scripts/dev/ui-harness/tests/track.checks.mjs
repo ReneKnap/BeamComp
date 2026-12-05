@@ -350,6 +350,21 @@ export async function assertMouseRow({ vfs } = {}) {
     });
 }
 
+// GE's AI route verdict sits under the AI route row as GE pushes it, and nothing stands there without one.
+export async function assertAiVerdict({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app }) => {
+        const text = 'AI: the road network, straight from CP 1 to CP 2 and from CP 2 to the finish.';
+        await openSession(app, trackState({ aiVerdict: text }));
+        const line = app.query('.bc-ai-verdict');
+        assert.ok(line, 'the verdict line');
+        assert.equal(textOf(line), text);
+        const row = line.previousElementSibling;
+        assert.equal(textOf(row.querySelector(':scope > span')), 'AI route', 'right under the AI route row');
+        await app.emit('BeamCompTrackState', trackState({ aiVerdict: '' }));
+        assert.equal(app.query('.bc-ai-verdict'), null, 'no verdict, no line');
+    });
+}
+
 // A control as a key line writes it ('ctrl z' -> 'Ctrl+Z').
 function controlLabel(control) {
     return control.split(/\s+/).map(part => part.charAt(0).toUpperCase() + part.slice(1)).join('+');

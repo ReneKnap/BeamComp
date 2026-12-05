@@ -41,6 +41,9 @@
                         @click="track.setMeta('aiRoute', 'line')">Driven line</button>
                 </div>
             </div>
+            <!-- GE's verdict on the AI route as the course stands (ADR-0069 amendment 2026-12-05): which stretches the
+                 AI drive straight because no road reaches there. -->
+            <div v-if="state.aiVerdict" class="bc-hint bc-ai-verdict">{{ state.aiVerdict }}</div>
             <div class="bc-row bc-actions-row">
                 <button class="bc-mini" :class="{ 'bc-danger': armedNew }" v-bc-tip="() => track.tip('startOver')"
                     @click="track.startOver()">{{ armedNew ? 'Unsaved changes. New track anyway?' : 'New track' }}</button>

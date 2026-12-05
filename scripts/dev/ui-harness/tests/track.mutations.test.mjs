@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { createVfs } from '../lib/vfs.mjs';
 import { installDom } from '../lib/dom.mjs';
 import {
-    assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertKeyLine, assertMountLine, assertMouseKeyLine,
+    assertAiVerdict, assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertKeyLine, assertMountLine,
+    assertMouseKeyLine,
     assertMouseRow, assertNameVerdict, assertPlaceWith, assertPlacing, assertSave, assertSavedList, assertTypingGuard,
     assertTypingGuardFallback, assertUndo,
 } from './track.checks.mjs';
@@ -219,6 +220,13 @@ const MUTATIONS = [
         find: "return state.value.mouseKeys ? mouseKeysLine() : 'The click and the keys are not available. Use Place at crosshair.';",
         replace: 'return mouseKeysLine();',
         check: assertMouseRow,
+    },
+    {
+        what: 'the AI route verdict is not shown',
+        file: `${APP}/TrackSection.vue`,
+        find: '<div v-if="state.aiVerdict" class="bc-hint bc-ai-verdict">',
+        replace: '<div v-if="false" class="bc-hint bc-ai-verdict">',
+        check: assertAiVerdict,
     },
     {
         what: 'the key line names a key the input map does not ship',

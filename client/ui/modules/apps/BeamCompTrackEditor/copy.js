@@ -18,8 +18,8 @@ export const TIPS = {
     trackDelete: 'Delete this track and its saved grids.',
     kind: 'Circuit: laps that finish on the start line. Sprint: from the start to the last gate, the finish.',
     laps: 'How many laps a race runs when the race setup names none.',
-    aiRoute: 'How the computer drivers find their way. Road network: over the roads from checkpoint to checkpoint. '
-        + 'Driven line: along the line you drove while placing the track.',
+    aiRoute: 'How the computer drivers find their way. Road network: over the roads from checkpoint to checkpoint, '
+        + 'straight where no road reaches. Driven line: along the line you drove while placing the track.',
     placeGate: 'Put the next gate at your car, facing the way the car points. The first gate is the start and starts '
         + 'recording the driven line.',
     placeKey: 'The key that does the same as Place gate, so you can place while driving.',

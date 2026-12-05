@@ -11,7 +11,8 @@ import { createWorld } from '../lib/world.mjs';
 import { loadUiModule, mountVueApp } from '../lib/vue.mjs';
 import { appFolderPath, REPO_DIR } from '../lib/vfs.mjs';
 import {
-    assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertHookGuard, assertKeyLine, assertMountLine,
+    assertAiVerdict, assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertHookGuard, assertKeyLine,
+    assertMountLine,
     assertMouseKeyLine, assertMouseRow, assertNameVerdict, assertNewTrack, assertPlaceWith, assertPlacing, assertSave,
     assertSavedList, assertSettings, assertToGrid, assertTypingGuard, assertTypingGuardFallback, assertUndo, UI_BUILD,
 } from './track.checks.mjs';
@@ -116,6 +117,10 @@ test("the Undo help names the step GE would take back, and nothing once there is
     assert.equal(track.tip('undo'), 'Undo the last change: move CP 2.');
     track.onState({ active: true, canUndo: false, undoWhat: 'move CP 2' });
     assert.equal(track.tip('undo'), 'Undo the last change.');
+});
+
+test("GE's AI route verdict stands under the AI route row", async () => {
+    await assertAiVerdict();
 });
 
 test("the track's own settings apply as they change", async () => {

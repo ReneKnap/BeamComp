@@ -799,6 +799,26 @@ function M.to_record()
     return record
 end
 
+-- What the AI route of the session is decided from (init.lua M.tracks.route_decision, ADR-0069 amendment 2026-12-05):
+-- {gates (the race's checkpoints, forward), loop, record (with the session's driven line), signature (a string that
+-- changes exactly when one of these does)}, or nil while the course cannot be raced.
+function M.route_inputs()
+    local state = M.state
+    local record = course_record()
+    record.line = state.line
+    local race = customtrack.build(record, state.name)
+    if not race then
+        return nil
+    end
+    local parts = {record.kind, record.aiRoute, #state.line >= 2 and "line" or "no line"}
+    for _, checkpoint in ipairs(race.checkpoints) do
+        local pos, normal = checkpoint.pos, checkpoint.normal
+        parts[#parts + 1] = string.format("%.2f,%.2f,%.2f,%.3f,%.3f", pos.x, pos.y, pos.z, normal.x, normal.y)
+    end
+    return {gates = race.checkpoints, loop = record.kind ~= "sprint", record = record,
+        signature = table.concat(parts, ";")}
+end
+
 -- The reasons this session cannot be saved under `name` (its own name when nil); empty when it can. The save itself
 -- asks this, with the name the panel sends.
 function M.problems(name)

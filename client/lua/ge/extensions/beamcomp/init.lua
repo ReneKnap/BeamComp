@@ -6580,6 +6580,7 @@ function M.tracks.push_state()
     summary.result = M.tracks.last_result
     summary.mouse = M.tracks.mouse.on
     summary.mouseKeys = M.tracks.mouse.keys
+    summary.aiVerdict = M.tracks.verdict.text
     guihooks.trigger("BeamCompTrackState", summary)
 end
 
@@ -6705,6 +6706,14 @@ function M.tracks.route_phrase(decision)
     return "the road network, straight " .. decision.straight
 end
 
+-- The decision in one sentence, the one the track editor and the setup panel show before the start.
+function M.tracks.route_text(decision, reason)
+    if not decision then
+        return "AI: none, " .. tostring(reason) .. "."
+    end
+    return "AI: " .. M.tracks.route_phrase(decision) .. "."
+end
+
 -- The AI route a custom race takes (M.tracks.route_decision), built: {points, variant, note, straight} or nil plus the
 -- reason there is none. One log line names the source, and the straight stretches with why.
 function M.tracks.route_choice(gates, loop, record, requested, direction, race_id, moment)
@@ -6736,27 +6745,83 @@ function M.tracks.route_choice(gates, loop, record, requested, direction, race_i
     return {points = points, variant = variant, note = decision.note, straight = decision.straight}
 end
 
+-- The gates a request for `record` races, in its direction, whether its route closes on the start, and the
+-- direction: what the pre-flight and the setup panel's AI route line decide from. A loop when the track is one or the
+-- race laps it (a forced circuit drives back to the start), exactly as M.tracks.route_ai decides it at the start. nil
+-- when the record cannot be raced.
+function M.tracks.route_gates(record, race_id, direction, mode)
+    local race = M.customtrack.build(record, race_id)
+    if not race then
+        return nil
+    end
+    direction = (direction == "reverse" and mode ~= "drag") and "reverse" or "forward"
+    local gates = race.checkpoints
+    if direction == "reverse" then
+        gates = checkpoints.reverse(gates, race.meta.closed)
+    end
+    return gates, race.meta.closed or mode == "circuit", direction
+end
+
 -- The issuer's pre-flight check (ADR-0019): the reason the AI this request asks for have no route, or nil.
 function M.tracks.preflight_ai(payload, verdict)
     if type(payload) ~= "table" or not payload.ai or not M.customtrack.is_custom_id(verdict.raceId) then
         return nil
     end
     local record = M.customtrack.cached(verdict.raceId)
-    local race = record and M.customtrack.build(record, verdict.raceId)
-    if not race then
+    local gates, loop, direction = nil, nil, nil
+    if record then
+        gates, loop, direction = M.tracks.route_gates(record, verdict.raceId, payload.direction, payload.mode)
+    end
+    if not gates then
         return nil
     end
-    local direction = (payload.direction == "reverse" and payload.mode ~= "drag") and "reverse" or "forward"
-    local gates = race.checkpoints
-    if direction == "reverse" then
-        gates = checkpoints.reverse(gates, race.meta.closed)
-    end
-    -- A loop when the track is one or the race laps it (a forced circuit drives back to the start), exactly as
-    -- M.tracks.route_ai decides it at the start.
-    local loop = race.meta.closed or payload.mode == "circuit"
     local choice, reason = M.tracks.route_choice(gates, loop, record, payload.trackRoute, direction,
         verdict.raceId, "pre-flight")
     return not choice and reason or nil
+end
+
+-- The track editor's AI route line (ADR-0069 amendment 2026-12-05): the decision for the session as it stands, in the
+-- forward direction, under the editor's AI route row. Recomputed only when the course or its settings changed (the
+-- session's signature), at most every VERDICT_EVERY seconds and never while a mouse press is held (a drag changes the
+-- course every frame). One log line when the sentence changes.
+M.tracks.VERDICT_EVERY = 1.0
+function M.tracks.verdict_state()
+    return {version = nil, session = nil, signature = nil, text = nil, at = -math.huge}
+end
+M.tracks.verdict = M.tracks.verdict_state()
+
+function M.tracks.verdict_step()
+    local editor = M.trackeditor.state
+    local verdict = M.tracks.verdict
+    if not M.state.track_editor_open or not editor.active then
+        if verdict.text or verdict.version then
+            M.tracks.verdict = M.tracks.verdict_state()
+        end
+        return
+    end
+    if (verdict.version == editor.version and verdict.session == editor.session) or M.tracks.mouse.gesture
+        or os.clockhp() - verdict.at < M.tracks.VERDICT_EVERY then
+        return
+    end
+    verdict.version, verdict.session = editor.version, editor.session
+    verdict.at = os.clockhp()
+    local inputs = M.trackeditor.route_inputs()
+    local signature = inputs and inputs.signature or ""
+    if signature == verdict.signature then
+        return
+    end
+    verdict.signature = signature
+    local text = nil
+    if inputs then
+        text = M.tracks.route_text(M.tracks.route_decision(inputs.gates, inputs.loop, inputs.record, nil, "forward"))
+    end
+    if text ~= verdict.text then
+        verdict.text = text
+        if text then
+            log("I", M.tracks.LOG_TAG, "track editor AI route: " .. text)
+        end
+        M.tracks.push_state()
+    end
 end
 
 -- The owner attaches the AI route to a custom race (ADR-0069): the road network, straight where it does not reach, or
@@ -6825,11 +6890,13 @@ function M.tracks.session_step()
     M.gridcam.to_point(target, forward, "track loaded", what, M.tracks.LOG_TAG)
 end
 
--- Every frame: the waits, the default mode, the mouse mode, and the driven line while it is recorded.
+-- Every frame: the waits, the default mode, the mouse mode, the AI route line, and the driven line while it is
+-- recorded.
 function M.tracks.step(dt)
     M.tracks.step_waiting()
     M.tracks.session_step()
     M.tracks.mouse_step(dt)
+    M.tracks.verdict_step()
     local editor = M.trackeditor.state
     if not editor.active or not editor.recording or M.state.race then
         return
@@ -7662,6 +7729,40 @@ function M.track_stop_recording()
     if M.tracks.can_edit() then
         M.tracks.answer(M.trackeditor.stop_recording())
     end
+end
+
+-- The setup panel's AI route line for a custom track (ADR-0069 amendment 2026-12-05): the decision for what Confirm
+-- would send now, `json` = {token, race, direction, mode, trackRoute}, answered as BeamCompTrackRoute {token, text}
+-- once the track's record is here (fetched when it is not); no text for anything else. Nothing in the log: the panel
+-- asks on every change.
+function M.track_route_verdict(json)
+    local decoded, request = pcall(jsonDecode, json)
+    if not decoded or type(request) ~= "table" then
+        return
+    end
+    local function answer(text)
+        guihooks.trigger("BeamCompTrackRoute", {token = request.token, text = text})
+    end
+    local map = maps.current()
+    local locator = map and M.customtrack.is_custom_id(request.race) and M.discovery.resolve(request.race, map, true)
+        or nil
+    if not locator or locator.source ~= M.customtrack.SOURCE then
+        answer(nil)
+        return
+    end
+    M.tracks.with_record(locator, function(found)
+        local record = found and M.customtrack.cached(locator.id, locator.rev) or nil
+        local gates, loop, direction = nil, nil, nil
+        if record then
+            gates, loop, direction = M.tracks.route_gates(record, locator.id, request.direction, request.mode)
+        end
+        if not gates then
+            answer(nil)
+            return
+        end
+        local route = (request.trackRoute == "road" or request.trackRoute == "line") and request.trackRoute or nil
+        answer(M.tracks.route_text(M.tracks.route_decision(gates, loop, record, route, direction)))
+    end)
 end
 
 -- The panel's Save field: whether `name` is one a track can be saved under, judged by the one rule

@@ -36,6 +36,7 @@ const EMPTY_STATE = {
     active: false, open: false, name: '', savedName: null, kind: 'circuit', laps: 3, aiRoute: 'road', width: 12,
     recording: false, linePoints: 0, hasLine: false, course: [], selected: null, knobs: null,
     dirty: false, problems: [], keys: false, result: null, canUndo: false, undoWhat: '', mouse: false, mouseKeys: true,
+    aiVerdict: '',
 };
 
 // A value rounded for a field: at most two decimals, no trailing zeros.
