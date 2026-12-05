@@ -1,0 +1,42 @@
+{
+  "beamcompTrackMouseClick": {
+    "cat": "gameplay",
+    "order": 300,
+    "ctx": "tlua",
+    "actionMap": "BeamCompTrackMouse",
+    "simplemenu": false,
+    "onChange": "if beamcomp_init then beamcomp_init.track_mouse_button(VALUE) end",
+    "title": "BeamComp track editor: click",
+    "desc": "With the track editor's free camera on: places a gate, selects one or drags it."
+  },
+  "beamcompTrackMouseDelete": {
+    "cat": "gameplay",
+    "order": 301,
+    "ctx": "tlua",
+    "actionMap": "BeamCompTrackMouse",
+    "simplemenu": false,
+    "onDown": "if beamcomp_init then beamcomp_init.track_mouse_key('delete') end",
+    "title": "BeamComp track editor: delete gate",
+    "desc": "With the track editor's free camera on: deletes the selected gate."
+  },
+  "beamcompTrackMouseUndo": {
+    "cat": "gameplay",
+    "order": 302,
+    "ctx": "tlua",
+    "actionMap": "BeamCompTrackMouse",
+    "simplemenu": false,
+    "onDown": "if beamcomp_init then beamcomp_init.track_mouse_key('undo') end",
+    "title": "BeamComp track editor: undo",
+    "desc": "With the track editor's free camera on: undoes the last change."
+  },
+  "beamcompTrackMouseCrosshair": {
+    "cat": "gameplay",
+    "order": 303,
+    "ctx": "tlua",
+    "actionMap": "BeamCompTrackMouse",
+    "simplemenu": false,
+    "onDown": "if beamcomp_init then beamcomp_init.track_mouse_key('crosshair') end",
+    "title": "BeamComp track editor: place at crosshair",
+    "desc": "With the track editor's free camera on: places a gate where the crosshair points."
+  }
+}

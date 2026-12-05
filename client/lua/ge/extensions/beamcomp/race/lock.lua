@@ -1490,4 +1490,10 @@ function M.consume_replace()
     return false
 end
 
+-- The two template readers, shared with the track editor's mouse mode, which blocks engine actions through its own
+-- filter group on the same rule (race/trackinput.lua, ADR-0070): names from the engine's templates, read and never
+-- mutated, and a count of what the filter really reports.
+M.template_actions = template_actions
+M.unfiltered_actions = unfiltered_actions
+
 return M

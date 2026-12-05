@@ -115,6 +115,9 @@ M.customtrack = require("beamcomp/race/customtrack")
 M.trackeditor = require("beamcomp/race/trackeditor")
 M.discovery = require("beamcomp/race/discovery")
 M.tracks = {}
+-- The track editor's mouse mode (ADR-0070): race/trackinput.lua is its engine side (the action map of its own, the
+-- filter group, the rays, the cursor), M.tracks.mouse below the glue. Table fields for the same reason as the rest.
+M.trackinput = require("beamcomp/race/trackinput")
 
 -- ===== namespace tables (the 200-local ceiling, see the header) ==========================
 -- Each of these costs exactly ONE top-level local no matter how many functions it carries, which is
@@ -8397,6 +8400,17 @@ function M.onExtensionLoaded()
     if not keys_ok then
         log("W", "beamcomp.track", "track editor keys could not be registered: " .. tostring(keys_err))
     end
+    -- The mouse mode's action map and filter group outlive a GE Lua reload, and nothing can be in the mouse mode while
+    -- the extension loads: releasing both is always the right state to land on (ADR-0070, the recover block above has
+    -- the same reason). Then the input system is asked to read the mode's action file and input maps, which a zip
+    -- mounted at the join brings and the engine does not re-read by itself.
+    local input_ok, input_err = pcall(function()
+        M.trackinput.release()
+        M.trackinput.announce()
+    end)
+    if not input_ok then
+        log("W", "beamcomp.track", "mouse mode keys could not be set up: " .. tostring(input_err))
+    end
     -- A track editor still on screen across a reload shows the session that went with it until told otherwise.
     M.tracks.push_state()
     -- Blank the centred surfaces from the freshly rebuilt (empty) state. onExtensionUnloaded runs WITHOUT
@@ -11837,6 +11851,11 @@ function M.onExtensionUnloaded()
     local keys_ok, keys_err = pcall(M.tracks.unregister_keys)
     if not keys_ok then
         log("W", "beamcomp.track", "track editor keys could not be given back: " .. tostring(keys_err))
+    end
+    -- The mouse mode's action map and filter group outlive the reload (ADR-0070); the next load releases them again.
+    local input_ok, input_err = pcall(M.trackinput.release)
+    if not input_ok then
+        log("W", "beamcomp.track", "mouse mode keys could not be released: " .. tostring(input_err))
     end
     -- Every BeamComp app off every layout: the mod is leaving, and an app left on a layout is compiled at the next
     -- join (see onExtensionLoaded). The sweep guards itself, so this hook without a pcall cannot be cut short.
