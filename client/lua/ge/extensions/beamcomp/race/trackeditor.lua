@@ -64,6 +64,13 @@ local ARROW_LENGTH = 2.5
 local ARROW_RADIUS = 0.07
 local LINE_RADIUS = 0.07
 local LINE_LIFT = 0.25
+-- The mouse mode's extras: the lines between consecutive gates, and a grab handle at each post of the selected gate.
+local COURSE_LINE_RADIUS = 0.05
+local COURSE_LINE_LIFT = 0.3
+local COURSE_LINE_COLOR = {r = 1.0, g = 1.0, b = 1.0, a = 0.4}
+local HANDLE_RADIUS = 0.6
+local HANDLE_BELOW = 0.05
+local HANDLE_ABOVE = 0.25
 
 local function fresh_state(session)
     return {
@@ -88,6 +95,7 @@ local function fresh_state(session)
         dirty = false,
         saving_version = nil,     -- the version the last record handed to the server was taken at
         undo = {},                -- {what, snapshot, knob?, gate?}, the newest last
+        pending = nil,            -- {what, snapshot}: a change in progress over several frames (M.begin_edit)
     }
 end
 
@@ -141,24 +149,37 @@ local function moved_xy(gate)
         anchor.y + forward.y * gate.along + right.y * gate.across
 end
 
--- The height of a moved gate: the surface under its new spot plus the height its anchor stood above the surface
--- (lift), so a gate slid along a slope stays on it. Without a surface answer it keeps its anchor's height. A gate
--- loaded from the server learns its lift here, the first time it is moved.
-local function grounded_z(gate)
-    local anchor = gate.anchor
-    if not is_moved(gate) or not M.ground then
-        return anchor.z
-    end
+-- How high the gate's anchor stands above the surface (its lift), or false when the surface is unknown. A gate loaded
+-- from the server learns it here, the first time it is moved.
+local function learn_lift(gate)
     if gate.lift == nil then
+        local anchor = gate.anchor
         local under_anchor = M.ground(anchor.x, anchor.y, anchor.z)
         gate.lift = under_anchor and (anchor.z - under_anchor) or false
     end
-    if not gate.lift then
+    return gate.lift
+end
+
+-- The height of a moved gate: the surface under its new spot plus the height its anchor stood above the surface
+-- (lift), so a gate slid along a slope stays on it. Without a surface answer it keeps its anchor's height.
+local function grounded_z(gate)
+    local anchor = gate.anchor
+    if not is_moved(gate) or not M.ground or not learn_lift(gate) then
         return anchor.z
     end
     local x, y = moved_xy(gate)
     local surface = M.ground(x, y, anchor.z)
     return surface and (surface + gate.lift) or anchor.z
+end
+
+-- Start the gate over at (x, y, z) facing `heading`: a new anchor, so its along, across and turn knobs read 0 again.
+-- Its height knob and its lift stay.
+local function reanchor(gate, x, y, z, heading)
+    gate.anchor = {x = x, y = y, z = z, h = heading % 360}
+    gate.along = 0
+    gate.across = 0
+    gate.turn = 0
+    gate.moved_z = nil
 end
 
 -- The gate's pose as it would be saved: {x, y, z, h, w}.
@@ -209,8 +230,8 @@ local function selected_gate()
     return entry and entry.gate or nil
 end
 
--- How an undo step names a gate: "the start", "CP 3", "the finish".
-local function step_name(entry)
+-- How an undo step names a gate: "the start", "CP 3", "the finish". Takes a course entry (M.course or M.course_poses).
+function M.step_name(entry)
     if entry.kind == "start" then
         return "the start"
     end
@@ -219,6 +240,7 @@ local function step_name(entry)
     end
     return entry.label
 end
+local step_name = M.step_name
 
 -- ===== undo =====================================================================================================
 
@@ -286,15 +308,44 @@ local function restore(snap)
     end
 end
 
+local function push_step(step)
+    local stack = M.state.undo
+    stack[#stack + 1] = step
+    if #stack > M.UNDO_LIMIT then
+        table.remove(stack, 1)
+    end
+end
+
 -- Push one undo step: the course from before the change `what` is about to make. `options.line` keeps the driven
 -- line with it; `options.knob` and `options.gate` mark a knob change, which the next change of the same knob on the
 -- same gate joins (continues_knob_run).
 local function record(what, options)
     options = options or {}
-    local stack = M.state.undo
-    stack[#stack + 1] = {what = what, snapshot = snapshot(options.line), knob = options.knob, gate = options.gate}
-    if #stack > M.UNDO_LIMIT then
-        table.remove(stack, 1)
+    push_step({what = what, snapshot = snapshot(options.line), knob = options.knob, gate = options.gate})
+end
+
+-- A change made over several frames, a hold or a drag of the mouse mode: begin_edit keeps the course as it is now,
+-- the change follows, commit_edit makes all of it one undo step named `what`, and cancel_edit puts the kept course
+-- back instead. `with_line` keeps the driven line too, for a change that may end the recording (a finish).
+function M.begin_edit(what, with_line)
+    M.state.pending = {what = what, snapshot = snapshot(with_line), version = M.state.version}
+end
+
+function M.commit_edit()
+    local pending = M.state.pending
+    M.state.pending = nil
+    if pending then
+        push_step({what = pending.what, snapshot = pending.snapshot})
+    end
+end
+
+-- A change that changed nothing yet (a refused placement) is simply dropped, so the track does not read unsaved.
+function M.cancel_edit()
+    local pending = M.state.pending
+    M.state.pending = nil
+    if pending and pending.version ~= M.state.version then
+        restore(pending.snapshot)
+        changed()
     end
 end
 
@@ -310,6 +361,9 @@ function M.undo()
     local state = M.state
     if not state.active then
         return nil, "Open or start a track first."
+    end
+    if state.pending then
+        return nil, "Let go of the mouse first."
     end
     local step = table.remove(state.undo)
     if not step then
@@ -646,6 +700,74 @@ function M.set_meta(field, value)
     return true
 end
 
+-- ===== placing and editing with the mouse (ADR-0070) ============================================================
+-- The mouse mode's changes. Each is wrapped by the caller in begin_edit / commit_edit, so a hold or a drag that
+-- follows a press is one undo step with it.
+
+-- Place the start, a checkpoint at `index` (default: after the last) or the finish at `pose` {x, y, z, h, w, lift}.
+-- Unlike M.place it never starts or extends the driven line, which is what was driven; a finish ends a running
+-- recording, as one placed from the car does. Returns true plus the placed gate's course position, or nil plus why not.
+function M.place_at(what, pose, index)
+    local state = M.state
+    if not state.active then
+        return nil, "Open or start a track first."
+    end
+    if what == "start" then
+        state.start = new_gate(pose, pose.w)
+        state.selected = {kind = "start", index = 0}
+    elseif not state.start then
+        return nil, "Set the start first."
+    elseif what == "checkpoint" then
+        local at = math.max(1, math.min(#state.gates + 1, index or #state.gates + 1))
+        table.insert(state.gates, at, new_gate(pose, pose.w))
+        state.selected = {kind = "gate", index = at}
+    elseif what == "finish" then
+        if state.kind ~= "sprint" then
+            return nil, "A circuit finishes on its start line. Switch the track to sprint for a finish of its own."
+        end
+        state.finish = new_gate(pose, pose.w)
+        state.selected = {kind = "finish", index = 0}
+        state.recording = false
+    else
+        return nil, "Unknown placement '" .. tostring(what) .. "'."
+    end
+    changed()
+    return true, M.selected_position()
+end
+
+-- Move the gate at course `position` so its centre stands at (x, y), on the surface there at the height it stood above
+-- the ground before, keeping its heading and width. Without a surface answer it keeps its height.
+function M.move_gate(position, x, y)
+    local entry = M.course()[position]
+    if not entry then
+        return nil, "No such gate."
+    end
+    local gate = entry.gate
+    local pose = pose_of(gate)
+    local z = pose.z - gate.height
+    if M.ground and learn_lift(gate) then
+        local surface = M.ground(x, y, z)
+        z = surface and (surface + gate.lift) or z
+    end
+    reanchor(gate, x, y, z, pose.h)
+    changed()
+    return true
+end
+
+-- Turn the gate at course `position` to `heading` and give it `width` (clamped), its centre staying where it is.
+function M.shape_gate(position, heading, width)
+    local entry = M.course()[position]
+    if not entry then
+        return nil, "No such gate."
+    end
+    local gate = entry.gate
+    local pose = pose_of(gate)
+    reanchor(gate, pose.x, pose.y, pose.z - gate.height, heading)
+    gate.w = clamp(width, M.KNOBS.width)
+    changed()
+    return true
+end
+
 -- ===== saving ===================================================================================================
 
 -- The session's gates as a record, every gate baked to its pose and rounded; no driven line.
@@ -743,47 +865,93 @@ local function point_at(x, y, z)
     return {x = x, y = y, z = z}
 end
 
--- The posts, the bar, the direction arrow and the label of one gate.
-local function gate_items(entry, is_selected, items)
-    local pose = pose_of(entry.gate)
+-- Where a gate posed at `pose` {x, y, z, h, w} stands: its centre, its post bases (`left`, `right`, at the gate's
+-- height), the bottom and top of each post, and the tip of its arrow. The one shape the world draws and the mouse
+-- mode picks (race/trackmouse.lua).
+function M.gate_geometry(pose)
     local forward = customtrack.heading_vector(pose.h)
     local right = right_of(forward)
     local half = pose.w / 2
-    local color = is_selected and COLORS.selected or COLORS[entry.kind] or COLORS.gate
-    local post_radius = is_selected and SELECTED_POST_RADIUS or POST_RADIUS
-    local top = pose.z + POST_ABOVE
-    local bottom = pose.z - POST_BELOW
     local left_x, left_y = pose.x - right.x * half, pose.y - right.y * half
     local right_x, right_y = pose.x + right.x * half, pose.y + right.y * half
+    local top = pose.z + POST_ABOVE
+    local bottom = pose.z - POST_BELOW
+    return {
+        center = point_at(pose.x, pose.y, pose.z),
+        left = point_at(left_x, left_y, pose.z),
+        right = point_at(right_x, right_y, pose.z),
+        left_bottom = point_at(left_x, left_y, bottom),
+        left_top = point_at(left_x, left_y, top),
+        right_bottom = point_at(right_x, right_y, bottom),
+        right_top = point_at(right_x, right_y, top),
+        arrow_tip = point_at(pose.x + forward.x * ARROW_LENGTH, pose.y + forward.y * ARROW_LENGTH, pose.z),
+        label = point_at(pose.x, pose.y, top + 0.5),
+    }
+end
+
+-- The course in race order with every gate's pose and shape: {position, kind, index, label, pose, geometry}.
+function M.course_poses()
+    local list = {}
+    for position, entry in ipairs(M.course()) do
+        local pose = pose_of(entry.gate)
+        list[position] = {position = position, kind = entry.kind, index = entry.index, label = entry.label,
+            pose = pose, geometry = M.gate_geometry(pose)}
+    end
+    return list
+end
+
+-- The posts, the bar, the direction arrow and the label of one gate; with `handles`, a grab handle at each post.
+local function gate_items(entry, is_selected, handles, items)
+    local geometry = M.gate_geometry(pose_of(entry.gate))
+    local color = is_selected and COLORS.selected or COLORS[entry.kind] or COLORS.gate
+    local post_radius = is_selected and SELECTED_POST_RADIUS or POST_RADIUS
     local cylinders, texts = items.cylinders, items.texts
-    cylinders[#cylinders + 1] = {a = point_at(left_x, left_y, bottom), b = point_at(left_x, left_y, top),
-        radius = post_radius, color = color}
-    cylinders[#cylinders + 1] = {a = point_at(right_x, right_y, bottom), b = point_at(right_x, right_y, top),
-        radius = post_radius, color = color}
-    cylinders[#cylinders + 1] = {a = point_at(left_x, left_y, top), b = point_at(right_x, right_y, top),
-        radius = BAR_RADIUS, color = color}
-    cylinders[#cylinders + 1] = {a = point_at(pose.x, pose.y, pose.z),
-        b = point_at(pose.x + forward.x * ARROW_LENGTH, pose.y + forward.y * ARROW_LENGTH, pose.z),
-        radius = ARROW_RADIUS, color = color}
+    cylinders[#cylinders + 1] = {a = geometry.left_bottom, b = geometry.left_top, radius = post_radius, color = color}
+    cylinders[#cylinders + 1] = {a = geometry.right_bottom, b = geometry.right_top, radius = post_radius, color = color}
+    cylinders[#cylinders + 1] = {a = geometry.left_top, b = geometry.right_top, radius = BAR_RADIUS, color = color}
+    cylinders[#cylinders + 1] = {a = geometry.center, b = geometry.arrow_tip, radius = ARROW_RADIUS, color = color}
+    if handles then
+        for _, base in ipairs({geometry.left, geometry.right}) do
+            cylinders[#cylinders + 1] = {a = point_at(base.x, base.y, base.z - HANDLE_BELOW),
+                b = point_at(base.x, base.y, base.z + HANDLE_ABOVE), radius = HANDLE_RADIUS, color = color}
+        end
+    end
     local label = entry.kind == "start" and "START" or entry.kind == "finish" and "FINISH" or entry.label
-    texts[#texts + 1] = {pos = point_at(pose.x, pose.y, top + 0.5), text = label, color = color,
-        background = COLORS.label_bg}
+    texts[#texts + 1] = {pos = geometry.label, text = label, color = color, background = COLORS.label_bg}
+end
+
+-- The lines between consecutive gates of the course, a circuit's closing one included: what a press inserts on.
+local function course_line_items(course, items)
+    local closed = M.state.kind == "circuit" and #course >= 3
+    local count = closed and #course or #course - 1
+    for i = 1, count do
+        local a = pose_of(course[i].gate)
+        local b = pose_of(course[i % #course + 1].gate)
+        items.cylinders[#items.cylinders + 1] = {a = point_at(a.x, a.y, a.z + COURSE_LINE_LIFT),
+            b = point_at(b.x, b.y, b.z + COURSE_LINE_LIFT), radius = COURSE_LINE_RADIUS, color = COURSE_LINE_COLOR}
+    end
 end
 
 -- Everything the world shows for the session: {cylinders = {{a, b, radius, color}}, texts = {{pos, text, color,
--- background}}}. The gates are cached until the session changes; the driven line is drawn near `near` only.
-function M.draw_list(near)
+-- background}}}. The gates are cached until the session changes; the driven line is drawn near `near` only. In the
+-- mouse mode (`mouse`) the lines between the gates and the selected gate's grab handles are drawn too.
+function M.draw_list(near, mouse)
     local state = M.state
     if not state.active then
         return {cylinders = {}, texts = {}}
     end
-    if draw_cache.version ~= state.version or draw_cache.session ~= state.session then
+    mouse = mouse == true
+    if draw_cache.version ~= state.version or draw_cache.session ~= state.session or draw_cache.mouse ~= mouse then
         local items = {cylinders = {}, texts = {}}
         local selected = M.selected_position()
-        for position, entry in ipairs(M.course()) do
-            gate_items(entry, position == selected, items)
+        local course = M.course()
+        for position, entry in ipairs(course) do
+            gate_items(entry, position == selected, mouse and position == selected, items)
         end
-        draw_cache = {version = state.version, session = state.session, items = items}
+        if mouse then
+            course_line_items(course, items)
+        end
+        draw_cache = {version = state.version, session = state.session, mouse = mouse, items = items}
     end
     local cylinders = {}
     for i, cylinder in ipairs(draw_cache.items.cylinders) do
