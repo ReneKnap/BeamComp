@@ -1,4 +1,4 @@
--- BeamComp -- the grid editor's camera (ADR-0063).
+-- BeamComp -- the editors' camera (ADR-0063): the grid editor's, and the track editor's mouse mode (ADR-0070).
 --
 -- Lives at lua/ge/extensions/beamcomp/race/gridcam.lua inside the client mod zip. Target: client GE
 -- (LuaJIT 5.1).
@@ -15,6 +15,11 @@
 --   M.leave(exit)            the ONE way out. EXITS states for every exit what happens to the camera,
 --                            and to a race-setup panel that stepped aside for the editor (init.lua
 --                            setup.step_aside); a call site only names itself.
+--
+-- The track editor's mouse mode uses the same memory through two more entry points: M.to_point jumps above a
+-- gate (or the car), and M.answer is the camera half of a way out, which init.lua's M.tracks.EXITS and
+-- M.tracks.MOUSE_EXITS name for every way out of that editor and that mode. The two editors are never open at
+-- once, so the one memory always belongs to the editor on screen.
 --
 -- The remembered camera (M.state.saved) is written by the FIRST jump of a visit and by nothing else, and
 -- it is written BEFORE anything moves: no jump without a way back. A later jump -- another grid loaded, a
@@ -47,10 +52,21 @@ M.LOOK_ALONG_TRAVEL = false
 -- A direction switch moves the camera only when slot 1 moved further than this, in meters.
 M.FOLLOW_DISTANCE = 100.0
 
--- The three things an exit can do. Every one of them forgets the remembered camera.
+-- The track editor's mouse mode (ADR-0070): this high above the gate (or the car), pitched this far down and pulled
+-- back just so far that the target sits on the screen centre, where the crosshair is. Fields for the same reason as
+-- the grid pose above.
+M.TRACK_HEIGHT = 20.0       -- meters above the target
+M.TRACK_PITCH_DEG = 55.0    -- degrees the view points below the horizon
+
+-- The three things an exit can do. Every one of them forgets the remembered camera. Public as M.RESTORE,
+-- M.TO_VEHICLE and M.DROP for the track editor's exit tables.
 local RESTORE = "restore"        -- put the camera back exactly as it was before the first jump
 local TO_VEHICLE = "to_vehicle"  -- no old pose: a camera still free from our jump goes into the car
 local DROP = "drop"              -- leave the camera where it is
+M.RESTORE = RESTORE
+M.TO_VEHICLE = TO_VEHICLE
+M.DROP = DROP
+local ANSWERS = {[RESTORE] = true, [TO_VEHICLE] = true, [DROP] = true}
 
 -- What a way out does with the race-setup panel that stepped aside while the editor was open: the strings
 -- init.lua's setup.editor_left reads ("back", "stay", "forget", or the editor that takes it over).
@@ -181,33 +197,57 @@ local function place_free_camera(pos, rot, fov)
     end
 end
 
--- The pose over `slot`: HEIGHT above it, BACK_OFFSET back along the view, PITCH_DEG down. The rotation is
--- the engine's quatFromDir, the call core_camera's own setFreeCameraYawPitchRollDeg builds a camera
--- rotation with. Deliberately not hand-rolled: BeamNG's quaternions turn the other way round from a
--- textbook Hamilton rotation (measured against common/mathlib.lua), so a hand-built one pitches UP.
-local function overhead_pose(slot)
-    local sign = M.LOOK_ALONG_TRAVEL and 1 or -1
-    local look_x = slot.faceDir.x * sign
-    local look_y = slot.faceDir.y * sign
-    local pitch = math.rad(M.PITCH_DEG)
+-- The pose `height` above `target`, `back` meters back along the horizontal view (look_x, look_y), looking
+-- `pitch_deg` down. The rotation is the engine's quatFromDir, the call core_camera's own
+-- setFreeCameraYawPitchRollDeg builds a camera rotation with. Deliberately not hand-rolled: BeamNG's
+-- quaternions turn the other way round from a textbook Hamilton rotation (measured against
+-- common/mathlib.lua), so a hand-built one pitches UP.
+local function overhead_pose(target, look_x, look_y, height, back, pitch_deg)
+    local pitch = math.rad(pitch_deg)
     local pos = {
-        x = slot.pos.x - look_x * M.BACK_OFFSET,
-        y = slot.pos.y - look_y * M.BACK_OFFSET,
-        z = slot.pos.z + M.HEIGHT,
+        x = target.x - look_x * back,
+        y = target.y - look_y * back,
+        z = target.z + height,
     }
     local dir = vec3(look_x * math.cos(pitch), look_y * math.cos(pitch), -math.sin(pitch))
     return pos, quatFromDir(dir, vec3(0, 0, 1))
 end
 
--- Remember the camera if this is the visit's first jump, then move. Returns what was remembered, or nil
--- when an earlier jump already did.
-local function jump(slot)
-    local remembered = nil
-    if not M.state.saved then
-        M.state.saved = capture_camera()
-        remembered = describe_camera(M.state.saved) .. " (" .. M.state.saved.source .. ")"
+-- The pose over `slot`: HEIGHT above it, BACK_OFFSET back along the view, PITCH_DEG down.
+local function grid_pose(slot)
+    local sign = M.LOOK_ALONG_TRAVEL and 1 or -1
+    return overhead_pose(slot.pos, slot.faceDir.x * sign, slot.faceDir.y * sign, M.HEIGHT, M.BACK_OFFSET,
+        M.PITCH_DEG)
+end
+
+-- Remember the camera if nothing is remembered yet: the first jump of a visit, before anything moves. Returns
+-- what was remembered, or nil when an earlier jump already did.
+local function remember_once()
+    if M.state.saved then
+        return nil
     end
-    local pos, rot = overhead_pose(slot)
+    M.state.saved = capture_camera()
+    return describe_camera(M.state.saved) .. " (" .. M.state.saved.source .. ")"
+end
+
+-- Remember (once), then move above slot 1.
+local function jump(slot)
+    local remembered = remember_once()
+    local pos, rot = grid_pose(slot)
+    place_free_camera(pos, rot)
+    return remembered
+end
+
+-- Remember (once), then move TRACK_HEIGHT above `target`, the target on the screen centre; without a target the
+-- free camera takes over the view where it is (commands.setFreeCamera seeds it with the current transform).
+local function jump_to_point(target, forward)
+    local remembered = remember_once()
+    if not target then
+        commands.setFreeCamera()
+        return remembered
+    end
+    local back = M.TRACK_HEIGHT / math.tan(math.rad(M.TRACK_PITCH_DEG))
+    local pos, rot = overhead_pose(target, forward.x, forward.y, M.TRACK_HEIGHT, back, M.TRACK_PITCH_DEG)
     place_free_camera(pos, rot)
     return remembered
 end
@@ -290,6 +330,70 @@ function M.to_grid(editor, in_race, trigger)
     return true
 end
 
+-- The track editor's mouse mode (ADR-0070): the free camera above `target` ({x, y, z}, a gate or the car), looking
+-- along `forward` (a horizontal unit vector) with the target on the screen centre; `target` nil starts the free camera
+-- where the view is. `what` names the target and `trigger` the cause in the one log line, under `tag`. The memory
+-- follows the grid jump's rule: written by the first jump of a visit, before anything moves. Returns true, or nil plus
+-- a reason fit for the player.
+function M.to_point(target, forward, trigger, what, tag)
+    tag = tag or LOG_TAG
+    local missing = missing_engine_names()
+    if #missing > 0 then
+        log("W", tag, "camera not moved (" .. trigger .. "): this game version has no " .. table.concat(missing, ", "))
+        return nil, "the camera cannot be moved in this game version"
+    end
+    local ok, remembered = pcall(jump_to_point, target, forward)
+    if not ok then
+        log("W", tag, "camera not moved (" .. trigger .. "): " .. tostring(remembered))
+        return nil, "the camera could not be moved"
+    end
+    local line = target
+        and ("free camera over " .. tostring(what) .. " via commands.setFreeCamera + core_camera.setPosRot")
+        or "free camera where the view is via commands.setFreeCamera"
+    line = line .. " (" .. trigger .. ")"
+    if remembered then
+        line = line .. "; remembered " .. remembered
+    end
+    log("I", tag, line)
+    return true
+end
+
+-- Give the camera back as `answer` (RESTORE, TO_VEHICLE or DROP) says, for the way out `exit`. `saved` is the
+-- memory the caller already cleared. Nothing at all happens without one: then this visit never moved the camera.
+-- An answer that is not one of the three is reported and treated as DROP, so a typo in an exit table can never
+-- move the camera on a path nobody decided.
+local function give_back(saved, answer, exit, tag)
+    if not saved then
+        return
+    end
+    if not ANSWERS[answer] then
+        log("E", tag, "camera: unknown answer '" .. tostring(answer) .. "' for exit '" .. tostring(exit)
+            .. "', " .. describe_camera(saved) .. " is forgotten, not given back")
+        return
+    end
+    if answer == DROP then
+        log("I", tag, "camera stays where it is (" .. exit .. "), " .. describe_camera(saved)
+            .. " is forgotten, not given back")
+        return
+    end
+    local action = (answer == TO_VEHICLE) and to_vehicle_camera or restore
+    local ok, result = pcall(action, saved)
+    if ok then
+        log("I", tag, "camera " .. result .. " (" .. exit .. ")")
+    else
+        log("W", tag, "camera left as it is (" .. exit .. ", " .. answer .. " failed): " .. tostring(result))
+    end
+end
+
+-- The camera half of a way out, for the track editor's exit tables (init.lua M.tracks.EXITS / MOUSE_EXITS): forgets
+-- the remembered camera first, so a camera call that throws can never leave it armed for the next exit, then answers
+-- it. Logged under `tag`.
+function M.answer(answer, exit, tag)
+    local saved = M.state.saved
+    M.state.saved = nil
+    give_back(saved, answer, exit, tag or LOG_TAG)
+end
+
 -- The one way out of an edit visit. Clears the remembered camera on every path -- first, so a camera call
 -- that throws can never leave it armed for the next exit -- and lets EXITS decide what the camera does.
 -- Nothing at all happens without a memory: then this visit never moved the camera.
@@ -316,23 +420,7 @@ function M.leave(exit)
         return
     end
     tell_panel(row.panel, exit)
-    if not saved then
-        return
-    end
-    local answer = row.camera
-    if answer == DROP then
-        log("I", LOG_TAG, "camera stays where it is (" .. exit .. "), " .. describe_camera(saved)
-            .. " is forgotten, not given back")
-        return
-    end
-    local action = (answer == TO_VEHICLE) and to_vehicle_camera or restore
-    local ok, result = pcall(action, saved)
-    if ok then
-        log("I", LOG_TAG, "camera " .. result .. " (" .. exit .. ")")
-    else
-        log("W", LOG_TAG, "camera left as it is (" .. exit .. ", " .. answer .. " failed): "
-            .. tostring(result))
-    end
+    give_back(saved, row.camera, exit, LOG_TAG)
 end
 
 local function remember_slot(slot)
