@@ -8,7 +8,7 @@ import { createVfs } from '../lib/vfs.mjs';
 import { installDom } from '../lib/dom.mjs';
 import {
     assertCloseAndStartOver, assertFieldKeepsTyping, assertFreeCamera, assertGates, assertKeyLine, assertMountLine,
-    assertMouseKeyLine, assertMouseRow, assertNameVerdict, assertSave, assertSavedList, assertTypingGuard,
+    assertMouseKeyLine, assertMouseRow, assertNameVerdict, assertPlacing, assertSave, assertSavedList, assertTypingGuard,
     assertTypingGuardFallback, assertUndo,
 } from './track.checks.mjs';
 
@@ -137,11 +137,25 @@ const MUTATIONS = [
         check: assertKeyLine,
     },
     {
-        what: 'a circuit names a finish key',
-        file: `${APP}/PlaceSection.vue`,
-        find: "(what !== 'finish' || state.value.kind === 'sprint')",
-        replace: 'true',
+        what: 'the key line reads the key of another action',
+        file: `${APP}/keys.js`,
+        find: "{ what: 'place', action: 'beamcompTrackPlace' },",
+        replace: "{ what: 'place', action: 'recover_vehicle' },",
         check: assertKeyLine,
+    },
+    {
+        what: 'Place gate asks GE for a start of its own',
+        file: `${APP}/track.js`,
+        find: "        callInit('track_place');\n",
+        replace: "        callInit('track_place', 'start');\n",
+        check: assertPlacing,
+    },
+    {
+        what: 'the order line calls a sprint a circuit',
+        file: `${APP}/PlaceSection.vue`,
+        find: "return state.value.kind === 'sprint' ?",
+        replace: 'return false ?',
+        check: assertPlacing,
     },
     {
         what: 'a gate click selects the gate before it',
@@ -151,10 +165,10 @@ const MUTATIONS = [
         check: assertGates,
     },
     {
-        what: 'the start can be deleted',
+        what: 'the start cannot be deleted',
         file: `${APP}/GatesSection.vue`,
-        find: ":disabled=\"selectedKind() === 'start'\"",
-        replace: ':disabled="false"',
+        find: 'class="bc-mini bc-danger" v-bc-tip',
+        replace: 'class="bc-mini bc-danger" :disabled="state.selected === 1" v-bc-tip',
         check: assertGates,
     },
     {
@@ -188,23 +202,9 @@ const MUTATIONS = [
     {
         what: 'the mouse mode keeps the car row',
         file: `${APP}/PlaceSection.vue`,
-        find: '<div v-if="state.mouse" class="bc-row bc-place-row">',
-        replace: '<div v-if="false" class="bc-row bc-place-row">',
+        find: '<template v-if="state.mouse">',
+        replace: '<template v-if="false">',
         check: assertFreeCamera,
-    },
-    {
-        what: 'Set start arms the finish',
-        file: `${APP}/PlaceSection.vue`,
-        find: "@click=\"track.arm('start')\"",
-        replace: "@click=\"track.arm('finish')\"",
-        check: assertMouseRow,
-    },
-    {
-        what: 'an armed start does not show',
-        file: `${APP}/PlaceSection.vue`,
-        find: ":class=\"{ 'bc-armed': state.armed === 'start' }\"",
-        replace: ':class="{}"',
-        check: assertMouseRow,
     },
     {
         what: 'Place at crosshair asks GE for nothing',

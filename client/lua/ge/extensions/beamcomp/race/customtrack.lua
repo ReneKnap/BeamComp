@@ -137,6 +137,27 @@ end
 
 -- ===== the course ===============================================================================================
 
+-- What the gate at `position` of a course of `count` gates is (ADR-0069 amendment 2026-12-05): the first is the start,
+-- on a sprint the last is the finish (from two gates on), every other gate is a checkpoint, numbered from 1 after the
+-- start. The one rule the editor's list, its labels and the mouse mode's names read. Returns the role ("start",
+-- "checkpoint" or "finish") and a checkpoint's number.
+function M.gate_role(position, count, kind)
+    if position == 1 then
+        return "start"
+    end
+    if kind == "sprint" and position == count then
+        return "finish"
+    end
+    return "checkpoint", position - 1
+end
+
+-- How the gate at `position` of `count` is named in an undo step, a log line and the mouse mode's hover: "the start",
+-- "CP n" or "the finish" (M.gate_role).
+function M.gate_name(position, count, kind)
+    local role, number = M.gate_role(position, count, kind)
+    return (role == "start" and "the start") or (role == "finish" and "the finish") or ("CP " .. number)
+end
+
 -- The gates of a record in race order, each {gate, label}: the start, the gates, a sprint's finish. nil plus the
 -- reason when the record cannot be raced at all: no start, a gate that is not one, a circuit without a gate
 -- besides the start, a sprint without a finish. Spacing is the editor's rule and lives in M.course_problems.
@@ -145,7 +166,7 @@ function M.course(record)
         return nil, "The track is empty."
     end
     if not is_gate(record.start) then
-        return nil, "Set the start."
+        return nil, "Place the start."
     end
     local course = {{gate = record.start, label = "the start", name = "start"}}
     for index, gate in ipairs(type(record.gates) == "table" and record.gates or {}) do
@@ -162,7 +183,7 @@ function M.course(record)
         return course
     end
     if not is_gate(record.finish) then
-        return nil, "A sprint needs a finish."
+        return nil, "A sprint needs a finish. On a sprint the last gate is the finish."
     end
     course[#course + 1] = {gate = record.finish, label = "the finish", name = "finish"}
     return course

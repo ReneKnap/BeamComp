@@ -5,15 +5,21 @@
 -- gate through M.ground (placement.ground_z, installed at load), draws M.draw_list with debugDrawer and talks to
 -- the server. A GE Lua reload drops the session with nothing to clean up, like race/grideditor.lua.
 --
+-- The course is ONE list of gates in race order (ADR-0069 amendment 2026-12-05): the first is the start, every further
+-- gate a checkpoint, and on a sprint the last one is the finish; a circuit finishes on its start
+-- (customtrack.gate_role). Nothing sets a start or a finish of its own: placing appends, the kind decides what the
+-- last gate is, and switching the kind re-reads the same list. A stored record (start, checkpoints, a sprint's finish)
+-- is that list cut into its three parts.
+--
 -- A gate is placed where the car stands, facing its heading (its ANCHOR), and tuned with five knobs that are
 -- offsets from that anchor: along and across its own heading, height, turn, and its width. The offsets are what
 -- the panel shows and types, so a knob reads 0 on a freshly placed gate; saving bakes them into the stored pose
 -- and loading starts every gate over from that pose.
 --
--- Every change to the course is one step on the session's undo stack (M.undo): a snapshot of the start, the
--- checkpoints, the finish and the selection from before the change. A run of changes to the same knob on the same
--- gate is one step. A step that changed the driven line (a start or finish placed from the car) also keeps the line
--- and the recording state, and gives them back.
+-- Every change to the course is one step on the session's undo stack (M.undo): a snapshot of the gates and the
+-- selection from before the change. A run of changes to the same knob on the same gate is one step. A step that
+-- changed the driven line (a gate placed from the car) also keeps the line and the recording state, and gives them
+-- back.
 
 local M = {}
 
@@ -84,14 +90,12 @@ local function fresh_state(session)
         laps = customtrack.DEFAULT_LAPS,
         ai_route = "road",
         width = customtrack.STANDARD_WIDTH,
-        start = nil,
-        gates = {},
-        finish = nil,
+        gates = {},               -- the course in race order: the start, the checkpoints, a sprint's finish last
         line = {},
         recording = false,
         travelled = 0,
         last_position = nil,
-        selected = nil,           -- {kind = "start" | "gate" | "finish", index}
+        selected = nil,           -- the selected gate's position in `gates`
         dirty = false,
         saving_version = nil,     -- the version the last record handed to the server was taken at
         undo = {},                -- {what, snapshot, knob?, gate?}, the newest last
@@ -117,7 +121,8 @@ local function horizontal_distance(a, b)
     return math.sqrt(dx * dx + dy * dy)
 end
 
--- A gate placed at `pose` {x, y, z, h, lift?}, with the width `width` and no offsets.
+-- A gate placed at `pose` {x, y, z, h, lift?}, with the width `width` and no offsets. `line_index` is set when it is
+-- placed from the car while the driven line is recorded: the index of its point on the line.
 local function new_gate(pose, width)
     return {
         anchor = {x = pose.x, y = pose.y, z = pose.z, h = pose.h % 360},
@@ -128,6 +133,7 @@ local function new_gate(pose, width)
         turn = 0,
         w = clamp(width, M.KNOBS.width),
         moved_z = nil,
+        line_index = nil,
     }
 end
 
@@ -189,33 +195,36 @@ local function pose_of(gate)
     return {x = x, y = y, z = z + gate.height, h = (gate.anchor.h + gate.turn) % 360, w = gate.w}
 end
 
--- The course in race order as {kind, index, gate, label}: the start, the gates, a sprint's finish. A finish kept
--- while the kind is circuit is not part of the course.
+-- The course entry of the gate at `position` of a course of `count` gates: {kind = "start" | "gate" | "finish", index
+-- (a checkpoint's number, 0 otherwise), label}.
+local function entry_at(position, count)
+    local role, number = customtrack.gate_role(position, count, M.state.kind)
+    if role == "start" then
+        return {kind = "start", index = 0, label = "Start"}
+    end
+    if role == "finish" then
+        return {kind = "finish", index = 0, label = "Finish"}
+    end
+    return {kind = "gate", index = number, label = "CP " .. number}
+end
+
+-- The course in race order as {kind, index, gate, label}: the start, the checkpoints, a sprint's finish.
 function M.course()
-    local state = M.state
+    local gates = M.state.gates
     local course = {}
-    if state.start then
-        course[#course + 1] = {kind = "start", index = 0, gate = state.start, label = "Start"}
-    end
-    for i, gate in ipairs(state.gates) do
-        course[#course + 1] = {kind = "gate", index = i, gate = gate, label = "CP " .. i}
-    end
-    if state.kind == "sprint" and state.finish then
-        course[#course + 1] = {kind = "finish", index = 0, gate = state.finish, label = "Finish"}
+    for position, gate in ipairs(gates) do
+        local entry = entry_at(position, #gates)
+        entry.gate = gate
+        course[position] = entry
     end
     return course
 end
 
 -- The 1-based position of the selection in the course, or nil.
 function M.selected_position()
-    local selected = M.state.selected
-    if not selected then
-        return nil
-    end
-    for position, entry in ipairs(M.course()) do
-        if entry.kind == selected.kind and entry.index == selected.index then
-            return position
-        end
+    local position = M.state.selected
+    if position and M.state.gates[position] then
+        return position
     end
     return nil
 end
@@ -242,6 +251,12 @@ function M.step_name(entry)
 end
 local step_name = M.step_name
 
+-- The name the gate at `position` gets once the course holds `count` gates: what an undo step calls a gate that is about
+-- to be placed.
+function M.gate_name(position, count)
+    return customtrack.gate_name(position, count, M.state.kind)
+end
+
 -- ===== undo =====================================================================================================
 
 local function copy_gate(gate)
@@ -258,6 +273,7 @@ local function copy_gate(gate)
         turn = gate.turn,
         w = gate.w,
         moved_z = gate.moved_z,
+        line_index = gate.line_index,
     }
 end
 
@@ -269,12 +285,7 @@ end
 -- recording state too, for a step that changes them.
 local function snapshot(with_line)
     local state = M.state
-    local snap = {
-        start = copy_gate(state.start),
-        finish = copy_gate(state.finish),
-        gates = {},
-        selected = state.selected and {kind = state.selected.kind, index = state.selected.index} or nil,
-    }
+    local snap = {gates = {}, selected = state.selected}
     for i, gate in ipairs(state.gates) do
         snap.gates[i] = copy_gate(gate)
     end
@@ -290,11 +301,9 @@ local function snapshot(with_line)
     return snap
 end
 
--- Put a snapshot back. A selection the course no longer has (the kind changed since) falls back to the start.
+-- Put a snapshot back. A selection the course no longer has falls back to the start.
 local function restore(snap)
     local state = M.state
-    state.start = snap.start
-    state.finish = snap.finish
     state.gates = snap.gates
     state.selected = snap.selected
     if snap.line then
@@ -304,7 +313,7 @@ local function restore(snap)
         state.last_position = snap.last_position
     end
     if not M.selected_position() then
-        state.selected = state.start and {kind = "start", index = 0} or nil
+        state.selected = #state.gates > 0 and 1 or nil
     end
 end
 
@@ -326,9 +335,9 @@ end
 
 -- A change made over several frames, a hold or a drag of the mouse mode: begin_edit keeps the course as it is now,
 -- the change follows, commit_edit makes all of it one undo step named `what`, and cancel_edit puts the kept course
--- back instead. `with_line` keeps the driven line too, for a change that may end the recording (a finish).
-function M.begin_edit(what, with_line)
-    M.state.pending = {what = what, snapshot = snapshot(with_line), version = M.state.version}
+-- back instead. The mouse never touches the driven line, so the step keeps none.
+function M.begin_edit(what)
+    M.state.pending = {what = what, snapshot = snapshot(false), version = M.state.version}
 end
 
 function M.commit_edit()
@@ -390,7 +399,9 @@ function M.new(map, name, kind)
     return true
 end
 
--- Open a stored record for editing. Every gate starts over from its stored pose; the record's driven line stays.
+-- Open a stored record for editing: its start, its checkpoints and a sprint's finish become the list. Every gate starts
+-- over from its stored pose; the record's driven line stays. A circuit's stray finish is not part of its course, here
+-- as in the race.
 function M.open(map, name, record)
     if not map then
         return nil, "No map is loaded."
@@ -408,17 +419,13 @@ function M.open(map, name, record)
     state.laps = math.floor(tonumber(record.laps) or customtrack.DEFAULT_LAPS)
     state.ai_route = record.aiRoute == "line" and "line" or "road"
     state.width = clamp(tonumber(record.width) or customtrack.STANDARD_WIDTH, M.KNOBS.width)
-    state.start = new_gate(record.start, record.start.w)
-    for _, stored in ipairs(type(record.gates) == "table" and record.gates or {}) do
-        state.gates[#state.gates + 1] = new_gate(stored, stored.w)
-    end
-    if type(record.finish) == "table" then
-        state.finish = new_gate(record.finish, record.finish.w)
+    for _, entry in ipairs(course) do
+        state.gates[#state.gates + 1] = new_gate(entry.gate, entry.gate.w)
     end
     for _, point in ipairs(type(record.line) == "table" and record.line or {}) do
         state.line[#state.line + 1] = {x = point.x, y = point.y, z = point.z}
     end
-    state.selected = {kind = "start", index = 0}
+    state.selected = 1
     M.state = state
     return true
 end
@@ -447,46 +454,55 @@ local function close_line()
     end
 end
 
--- Place the start, a checkpoint or the finish at `pose` {x, y, z, h, lift?}: the car's. Returns true plus what was
--- placed, or nil plus why not. Setting the start (again) starts the driven line from it; setting the finish ends it.
-function M.place(what, pose)
+-- Put the car's point for `gate` on the line being recorded and remember where: a sprint's line ends there while the
+-- gate is its finish (line_to_finish).
+local function mark_on_line(gate, pose)
+    local state = M.state
+    local last = state.line[#state.line]
+    if not last or horizontal_distance(last, pose) > 0.01 or math.abs(last.z - pose.z) > 0.01 then
+        state.line[#state.line + 1] = {x = pose.x, y = pose.y, z = pose.z}
+    end
+    gate.line_index = #state.line
+end
+
+-- The driven line as a sprint ends: at its finish's point when the finish was placed from the car while the line was
+-- recorded, so what was driven past the finish is not part of the route. Any other line as it stands.
+local function line_to_finish()
+    local state = M.state
+    local line = state.line
+    local finish = state.gates[#state.gates]
+    if state.kind ~= "sprint" or #state.gates < 2 or not finish.line_index or finish.line_index > #line then
+        return line
+    end
+    local cut = {}
+    for i = 1, finish.line_index do
+        cut[i] = line[i]
+    end
+    return cut
+end
+
+-- Place the next gate at `pose` {x, y, z, h, lift?}: the car's. It goes after the last: the first is the start and
+-- starts the driven line from it, and on a sprint the newest is the finish. While the line is recorded the gate marks
+-- its point on it. Returns true plus the placed gate's name ("the start", "CP n", "the finish"), or nil plus why not.
+function M.place(pose)
     local state = M.state
     if not state.active then
         return nil, "Open or start a track first."
     end
-    if what == "start" then
-        record("set the start", {line = true})
-        state.start = new_gate(pose, state.width)
-        state.selected = {kind = "start", index = 0}
+    local position = #state.gates + 1
+    local name = M.gate_name(position, position)
+    record("place " .. name, {line = true})
+    local gate = new_gate(pose, state.width)
+    state.gates[position] = gate
+    state.selected = position
+    if position == 1 then
         start_recording(pose)
-        changed()
-        return true, "start"
     end
-    if not state.start then
-        return nil, "Set the start first."
+    if state.recording then
+        mark_on_line(gate, pose)
     end
-    if what == "checkpoint" then
-        record("place CP " .. (#state.gates + 1))
-        state.gates[#state.gates + 1] = new_gate(pose, state.width)
-        state.selected = {kind = "gate", index = #state.gates}
-        changed()
-        return true, "CP " .. #state.gates
-    end
-    if what == "finish" then
-        if state.kind ~= "sprint" then
-            return nil, "A circuit finishes on its start line. Switch the track to sprint for a finish of its own."
-        end
-        record("set the finish", {line = true})
-        state.finish = new_gate(pose, state.width)
-        state.selected = {kind = "finish", index = 0}
-        if state.recording then
-            state.line[#state.line + 1] = {x = pose.x, y = pose.y, z = pose.z}
-            state.recording = false
-        end
-        changed()
-        return true, "finish"
-    end
-    return nil, "Unknown placement '" .. tostring(what) .. "'."
+    changed()
+    return true, name
 end
 
 -- Feed the car's position, every frame while recording. Returns "closed" when a circuit's line just closed on the
@@ -498,8 +514,8 @@ function M.record(position)
     end
     local last_frame = state.last_position
     state.last_position = {x = position.x, y = position.y, z = position.z}
-    if state.kind == "circuit" and #state.gates >= 1 and state.travelled >= M.AUTO_STOP_DISTANCE and last_frame then
-        local start_pose = pose_of(state.start)
+    if state.kind == "circuit" and #state.gates >= 2 and state.travelled >= M.AUTO_STOP_DISTANCE and last_frame then
+        local start_pose = pose_of(state.gates[1])
         local line_gate = {
             pos = {x = start_pose.x, y = start_pose.y, z = start_pose.z},
             radius = start_pose.w / 2,
@@ -523,7 +539,8 @@ function M.record(position)
     return nil
 end
 
--- Stop recording the driven line. A circuit's line is closed onto the start.
+-- Stop recording the driven line. A circuit's line is closed onto the start, a sprint's ends at its finish
+-- (line_to_finish).
 function M.stop_recording()
     local state = M.state
     if not state.recording then
@@ -532,6 +549,8 @@ function M.stop_recording()
     state.recording = false
     if state.kind == "circuit" then
         close_line()
+    else
+        state.line = line_to_finish()
     end
     changed()
     return true
@@ -540,11 +559,11 @@ end
 -- ===== selecting and tuning =====================================================================================
 
 function M.select(position)
-    local entry = M.course()[tonumber(position) or 0]
-    if not entry then
+    position = tonumber(position)
+    if not position or not M.state.gates[position] then
         return nil, "No such gate."
     end
-    M.state.selected = {kind = entry.kind, index = entry.index}
+    M.state.selected = position
     M.state.version = M.state.version + 1
     return true
 end
@@ -603,25 +622,17 @@ function M.set_width(value)
     return true, M.state.width
 end
 
--- Delete the selected checkpoint or finish. The start is set again rather than deleted.
+-- Delete the selected gate. The gates after it move up: deleting the start makes the next gate the start, deleting a
+-- sprint's finish makes the gate before it the finish. The selection stays at its position, or goes to the new last.
 function M.delete_selected()
     local state = M.state
-    local selected = state.selected
-    if not selected or selected.kind == "start" then
-        return nil, "The start cannot be deleted. Set it again instead."
+    local position = M.selected_position()
+    if not position then
+        return nil, "Select a gate first."
     end
-    if selected.kind == "finish" then
-        record("delete the finish")
-        state.finish = nil
-        state.selected = #state.gates > 0 and {kind = "gate", index = #state.gates} or {kind = "start", index = 0}
-        changed()
-        return true
-    end
-    record("delete CP " .. selected.index)
-    table.remove(state.gates, selected.index)
-    if selected.index > #state.gates then
-        state.selected = #state.gates > 0 and {kind = "gate", index = #state.gates} or {kind = "start", index = 0}
-    end
+    record("delete " .. step_name(M.course()[position]))
+    table.remove(state.gates, position)
+    state.selected = #state.gates > 0 and math.min(position, #state.gates) or nil
     changed()
     return true
 end
@@ -655,10 +666,10 @@ function M.insert_after_selected(car_pose)
         pose = {x = (from.x + to.x) / 2, y = (from.y + to.y) / 2, z = (from.z + to.z) / 2, h = heading,
             lift = entry.gate.lift}
     end
-    local insert_at = entry.kind == "start" and 1 or entry.index + 1
-    record("insert CP " .. insert_at)
+    local insert_at = position + 1
+    record("insert " .. M.gate_name(insert_at, #course + 1))
     table.insert(state.gates, insert_at, new_gate(pose, (from.w + to.w) / 2))
-    state.selected = {kind = "gate", index = insert_at}
+    state.selected = insert_at
     changed()
     return true, insert_at
 end
@@ -682,9 +693,6 @@ function M.set_meta(field, value)
         state.name = type(value) == "string" and value or ""
     elseif field == "kind" then
         state.kind = value == "sprint" and "sprint" or "circuit"
-        if state.kind == "circuit" and state.selected and state.selected.kind == "finish" then
-            state.selected = {kind = "start", index = 0}
-        end
     elseif field == "laps" then
         local laps = tonumber(value)
         if not laps then
@@ -704,35 +712,19 @@ end
 -- The mouse mode's changes. Each is wrapped by the caller in begin_edit / commit_edit, so a hold or a drag that
 -- follows a press is one undo step with it.
 
--- Place the start, a checkpoint at `index` (default: after the last) or the finish at `pose` {x, y, z, h, w, lift}.
--- Unlike M.place it never starts or extends the driven line, which is what was driven; a finish ends a running
--- recording, as one placed from the car does. Returns true plus the placed gate's course position, or nil plus why not.
-function M.place_at(what, pose, index)
+-- Place a gate at `pose` {x, y, z, h, w, lift} at course `position` (default: after the last), the gates from there on
+-- moving one back. Unlike M.place it never starts, extends or ends the driven line, which is what was driven. Returns
+-- true plus the placed gate's course position, or nil plus why not.
+function M.place_at(pose, position)
     local state = M.state
     if not state.active then
         return nil, "Open or start a track first."
     end
-    if what == "start" then
-        state.start = new_gate(pose, pose.w)
-        state.selected = {kind = "start", index = 0}
-    elseif not state.start then
-        return nil, "Set the start first."
-    elseif what == "checkpoint" then
-        local at = math.max(1, math.min(#state.gates + 1, index or #state.gates + 1))
-        table.insert(state.gates, at, new_gate(pose, pose.w))
-        state.selected = {kind = "gate", index = at}
-    elseif what == "finish" then
-        if state.kind ~= "sprint" then
-            return nil, "A circuit finishes on its start line. Switch the track to sprint for a finish of its own."
-        end
-        state.finish = new_gate(pose, pose.w)
-        state.selected = {kind = "finish", index = 0}
-        state.recording = false
-    else
-        return nil, "Unknown placement '" .. tostring(what) .. "'."
-    end
+    local at = math.max(1, math.min(#state.gates + 1, position or #state.gates + 1))
+    table.insert(state.gates, at, new_gate(pose, pose.w))
+    state.selected = at
     changed()
-    return true, M.selected_position()
+    return true, at
 end
 
 -- Move the gate at course `position` so its centre stands at (x, y), on the surface there at the height it stood above
@@ -770,23 +762,29 @@ end
 
 -- ===== saving ===================================================================================================
 
--- The session's gates as a record, every gate baked to its pose and rounded; no driven line.
+-- The session's gates as a record, every gate baked to its pose and rounded; no driven line. The list is cut into
+-- the record's three parts: the first gate is the start, a sprint's last its finish, the rest its checkpoints.
 local function course_record()
     local state = M.state
+    local gates = state.gates
     local record = {
         v = customtrack.FORMAT_VERSION,
         kind = state.kind,
         laps = state.kind == "circuit" and state.laps or nil,
         aiRoute = state.ai_route,
         width = state.width,
-        start = state.start and customtrack.round_gate(pose_of(state.start)) or nil,
         gates = {},
     }
-    for i, gate in ipairs(state.gates) do
-        record.gates[i] = customtrack.round_gate(pose_of(gate))
-    end
-    if state.kind == "sprint" and state.finish then
-        record.finish = customtrack.round_gate(pose_of(state.finish))
+    for position, gate in ipairs(gates) do
+        local role = customtrack.gate_role(position, #gates, state.kind)
+        local stored = customtrack.round_gate(pose_of(gate))
+        if role == "start" then
+            record.start = stored
+        elseif role == "finish" then
+            record.finish = stored
+        else
+            record.gates[#record.gates + 1] = stored
+        end
     end
     return record
 end
@@ -795,7 +793,7 @@ end
 -- at, so the server's answer clears `dirty` only when nothing changed since (M.mark_saved).
 function M.to_record()
     local record = course_record()
-    record.line = customtrack.thin_line(M.state.line)
+    record.line = customtrack.thin_line(line_to_finish())
     record.facts = customtrack.facts(record)
     M.state.saving_version = M.state.version
     return record
@@ -848,7 +846,6 @@ function M.summary()
         recording = state.recording,
         linePoints = #state.line,
         hasLine = #state.line >= 2,
-        hasStart = state.start ~= nil,
         course = course,
         selected = M.selected_position(),
         knobs = gate and {along = gate.along, across = gate.across, height = gate.height, turn = gate.turn,

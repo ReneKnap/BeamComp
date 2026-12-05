@@ -236,42 +236,19 @@ end
 
 -- ===== a new gate ===============================================================================================
 
-local function last_of(course, kinds)
-    for i = #course, 1, -1 do
-        if kinds[course[i].kind] then
-            return course[i]
-        end
-    end
-    return nil
-end
-
--- Where a press on `pick` ("ground" or "line") puts a new gate, with `armed` ("start", "finish" or nil):
--- {what = "start" | "checkpoint" | "finish", index (checkpoints), previous (the course entry before it, or nil),
--- name (the gate's name once placed)}. Free ground goes after the last checkpoint, which on a sprint with a finish is
--- before the finish; a track without a start gets its start; a line inserts between its two gates (a circuit's
--- closing line appends); a circuit's start comes after its last checkpoint.
-function M.slot(pick, armed, course, closed)
-    local gates = 0
-    for _, entry in ipairs(course) do
-        if entry.kind == "gate" then
-            gates = gates + 1
-        end
-    end
-    local has_start = course[1] ~= nil and course[1].kind == "start"
-    if armed == "start" or not has_start then
-        local previous = closed and last_of(course, {gate = true}) or nil
-        return {what = "start", previous = previous, name = "the start"}
-    end
-    if armed == "finish" then
-        return {what = "finish", previous = last_of(course, {start = true, gate = true}), name = "the finish"}
-    end
+-- Where a press on `pick` ("ground" or "line") puts a new gate in `course`, a circuit when `closed`: {position (in
+-- the course once placed), previous (the course entry before it, or nil), role and name (the gate's once placed)}.
+-- Free ground and a circuit's closing line append, so the first gate is the start and on a sprint the newest is the
+-- finish (customtrack.gate_role); a line between two gates inserts between them.
+function M.slot(pick, course, closed)
+    local position = #course + 1
     if pick.kind == "line" then
-        local before = course[pick.from]
-        local index = before.kind == "start" and 1 or before.index + 1
-        return {what = "checkpoint", index = index, previous = before, name = "CP " .. index}
+        position = pick.from + 1
     end
-    return {what = "checkpoint", index = gates + 1, previous = last_of(course, {start = true, gate = true}),
-        name = "CP " .. (gates + 1)}
+    local kind = closed and "circuit" or "sprint"
+    return {position = position, previous = course[position - 1],
+        role = (customtrack.gate_role(position, #course + 1, kind)),
+        name = customtrack.gate_name(position, #course + 1, kind)}
 end
 
 -- The heading a new gate starts with: from the gate before it to the new point; with none, or with one closer than
@@ -366,16 +343,13 @@ function M.hover_label(pick, slot, course)
     if not slot then
         return nil
     end
-    if slot.what == "start" then
+    if slot.role == "start" then
         return "start here"
-    end
-    if slot.what == "finish" then
-        return "finish here"
     end
     if pick.kind == "line" then
         return "insert " .. slot.name
     end
-    return "new " .. slot.name
+    return "new " .. (slot.role == "finish" and "finish" or slot.name)
 end
 
 -- What a press would grab, drawn highlighted: the post with a bigger handle, the gate in white, the line thicker, the

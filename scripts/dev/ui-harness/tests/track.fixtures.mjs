@@ -18,7 +18,6 @@ export function trackState(overrides = {}) {
         recording: true,
         linePoints: 14,
         hasLine: true,
-        hasStart: true,
         course: [
             { label: 'Start', kind: 'start', width: 12 },
             { label: 'CP 1', kind: 'gate', width: 12 },
@@ -37,7 +36,7 @@ export function trackState(overrides = {}) {
 // The editor open with no session (the new-track form).
 export function idleState(overrides = {}) {
     return trackState({
-        active: false, name: '', recording: false, linePoints: 0, hasLine: false, hasStart: false, course: [],
+        active: false, name: '', recording: false, linePoints: 0, hasLine: false, course: [],
         selected: null, knobs: undefined, dirty: false, ...overrides,
     });
 }
@@ -50,8 +49,8 @@ export function trackList(names = ['Hill', 'Loop'], known = true) {
     };
 }
 
-// Two devices: the keyboard holds start on Ctrl+K, checkpoint on K and finish on L (switched off by the engine); the pad
-// holds checkpoint too, which the line under the buttons does not name (keyboard keys only).
+// Two devices: the keyboard holds the placement key on L (switched off by the engine) and on K; the pad holds it too,
+// which the line under the button does not name (keyboard keys only).
 export const BINDINGS = {
     bindings: [
         {
@@ -59,17 +58,16 @@ export const BINDINGS = {
             contents: {
                 devicetype: 'keyboard',
                 bindings: [
-                    { action: 'beamcompTrackStart', control: 'ctrl k' },
-                    { action: 'beamcompTrackCheckpoint', control: 'k' },
-                    { action: 'beamcompTrackFinish', control: 'l', unused: true },
+                    { action: 'beamcompTrackPlace', control: 'l', unused: true },
+                    { action: 'beamcompTrackPlace', control: 'k' },
                     { action: 'recover_vehicle', control: 'insert' },
                 ],
             },
         },
         {
             devname: 'xinput0',
-            contents: { devicetype: 'xinput', bindings: [{ action: 'beamcompTrackCheckpoint', control: 'btn_a' }] },
+            contents: { devicetype: 'xinput', bindings: [{ action: 'beamcompTrackPlace', control: 'btn_a' }] },
         },
     ],
-    actions: { beamcompTrackStart: {}, beamcompTrackCheckpoint: {}, beamcompTrackFinish: {}, recover_vehicle: {} },
+    actions: { beamcompTrackPlace: {}, recover_vehicle: {} },
 };

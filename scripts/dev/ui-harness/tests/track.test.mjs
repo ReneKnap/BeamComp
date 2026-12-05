@@ -1,6 +1,6 @@
 // The Vue track editor (ADR-0069). It has no Angular original, so every promise is a named check (track.checks.mjs),
 // plus the rules the CLAUDE.md sections "UI apps run on the game's Vue runtime", "Hover help" and "Grid layout
-// constants are hand-mirrored" ask of every BeamComp app, and the three places the placement key names are written.
+// constants are hand-mirrored" ask of every BeamComp app, and the three places the placement key name is written.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -54,15 +54,15 @@ test('a new track goes to GE with its trimmed name and its kind', async () => {
     await assertNewTrack();
 });
 
-test('placing: start, checkpoint after a start, finish on a sprint only; the keys and the recording', async () => {
+test('placing from the car: one button that puts the next gate after the last; the key and the recording', async () => {
     await assertPlacing();
 });
 
-test('the key line names the keyboard keys GE registered, never a switched-off one', async () => {
+test('the key line names the keyboard key GE registered, never a switched-off one', async () => {
     await assertKeyLine();
 });
 
-test('the gates: select, step, the knobs, delete and insert', async () => {
+test('the gates: select, step, the knobs, delete (the start too) and insert', async () => {
     await assertGates();
 });
 
@@ -78,7 +78,7 @@ test('the Free camera toggle names its state, and the place row follows the mode
     await assertFreeCamera();
 });
 
-test("the mouse's row: Set start and Set finish arm, Place at crosshair places, the hint follows the arm", async () => {
+test("the mouse's row: Place at crosshair places, nothing is armed, the hints say what a click does", async () => {
     await assertMouseRow();
 });
 
@@ -185,9 +185,8 @@ test('the shipped copy carries no dash', async () => {
     const { KNOBS } = await loadUiModule(MODULE('track.js'), { world: createWorld() });
     const texts = [
         ...Object.values(TIPS).flatMap(entry => (typeof entry === 'function'
-            ? [entry({ dirty: true, overwriteArmed: true, undoWhat: 'move CP 2', mouse: true, armed: 'start' }),
-                entry({ dirty: false, overwriteArmed: false, undoWhat: '', mouse: false, armed: 'finish' }),
-                entry({ dirty: false, overwriteArmed: false, undoWhat: '', mouse: false, armed: '' })]
+            ? [entry({ dirty: true, overwriteArmed: true, undoWhat: 'move CP 2', mouse: true }),
+                entry({ dirty: false, overwriteArmed: false, undoWhat: '', mouse: false })]
             : [entry])),
         ...KNOBS.map(knob => knob.label),
     ];
@@ -219,14 +218,14 @@ test('Reset UI layout and the session sweep cover the track editor too', () => {
     assert.ok(initLua.includes('M.uilayout.ensure_visible("beamCompTrackEditor")'), 'GE shows the app by its directive');
 });
 
-test('the three placement key names are the same in GE, the track editor and the controls window', async () => {
+test('the placement key name is the same in GE, the track editor and the controls window', async () => {
     const initLua = fs.readFileSync(path.join(CLIENT_LUA, 'init.lua'), 'utf8');
     const block = initLua.match(/^M\.tracks\.KEYS = \{([\s\S]*?)^\}/m)[1];
     const geActions = [...block.matchAll(/action = "([A-Za-z]+)"/g)].map(match => match[1]);
     const geWhats = [...block.matchAll(/what = "([a-z]+)"/g)].map(match => match[1]);
     const { TRACK_ACTIONS } = await loadUiModule(MODULE('keys.js'), { world: createWorld() });
     const { TRACK_KEYS } = await loadUiModule('/ui/modules/apps/BeamCompControls/bindings.js', { world: createWorld() });
-    assert.deepEqual(geActions, ['beamcompTrackStart', 'beamcompTrackCheckpoint', 'beamcompTrackFinish']);
+    assert.deepEqual(geActions, ['beamcompTrackPlace'], 'one key: the order decides what a gate is');
     assert.deepEqual(TRACK_ACTIONS.map(entry => entry.action), geActions);
     assert.deepEqual(TRACK_ACTIONS.map(entry => entry.what), geWhats);
     assert.deepEqual(TRACK_KEYS.map(entry => entry.action), geActions);

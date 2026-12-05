@@ -52,7 +52,7 @@ hooks.on('BeamCompTrackState', track.onState);
 hooks.on('BeamCompTrackList', track.onList);
 // GE's verdict on the name in the Save field (init.lua M.track_check_name).
 hooks.on('BeamCompTrackName', track.onNameVerdict);
-// The keys of the three placement actions, for the line under the buttons.
+// The key of the placement action, for the line under the car's button.
 hooks.on('InputBindingsChanged', track.onBindings);
 
 onMounted(() => {

@@ -1,14 +1,12 @@
-// The three placement keys of the track editor (ADR-0069) and the pure reading of which keyboard key each sits on, and
-// the mouse mode's fixed keys (ADR-0070).
+// The placement key of the track editor (ADR-0069 and its amendment 2026-12-05: one key, the course's order decides
+// what a gate is) and the pure reading of which keyboard key it sits on, and the mouse mode's fixed keys (ADR-0070).
 //
-// The action names are BeamMP keybinds GE registers (init.lua M.tracks.KEYS, through MPKeybindsGE) and the controls
+// The action name is a BeamMP keybind GE registers (init.lua M.tracks.KEYS, through MPKeybindsGE) and the controls
 // window lists (BeamCompControls/bindings.js TRACK_KEYS): three hand-mirrored copies, which the harness compares.
 import { asArray } from '../BeamCompShared/lists.js';
 
 export const TRACK_ACTIONS = [
-    { what: 'start', action: 'beamcompTrackStart' },
-    { what: 'checkpoint', action: 'beamcompTrackCheckpoint' },
-    { what: 'finish', action: 'beamcompTrackFinish' },
+    { what: 'place', action: 'beamcompTrackPlace' },
 ];
 
 // The mouse mode's fixed keys (ADR-0070): actions of BeamComp's own action map BeamCompTrackMouse, bound by default in
@@ -35,7 +33,7 @@ export function mouseKeysLine() {
     return `Keys: ${MOUSE_KEYS.map(key => `${keyLabel(key.control)} ${key.does}`).join(', ')}.`;
 }
 
-// The keyboard key of each placement action in an InputBindingsChanged payload, '' when it has none: what -> label.
+// The keyboard key of the placement action in an InputBindingsChanged payload, '' when it has none: what -> label.
 // A binding the engine marks unused or inactive does nothing, so it is not named (race/lock.lua binding_for's rule).
 export function keyboardKeys(data) {
     const keys = {};

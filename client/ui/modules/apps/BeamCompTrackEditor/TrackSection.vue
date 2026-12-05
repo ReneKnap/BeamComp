@@ -17,8 +17,8 @@
             <div class="bc-row bc-actions-row">
                 <button class="bc-mini" v-bc-tip="() => track.tip('newTrack')" @click="track.newTrack()">New track</button>
             </div>
-            <div class="bc-hint">Name the track, pick its kind, then drive it: set the start, a checkpoint wherever
-                the race should pass, and on a sprint the finish.</div>
+            <div class="bc-hint">Name the track and pick its kind, then place its gates: the first is the start, and on
+                a sprint the last is the finish.</div>
         </template>
         <!-- A session: the track's own settings, each applied as it is changed. Its name is the Save section's. -->
         <template v-else>

@@ -6222,17 +6222,14 @@ M.tracks.FETCH_WAIT = 2.5   -- seconds an action waits for a track's record
 M.tracks.KEY_REPEAT = 0.15  -- a second press of the same key within this is the same press (a stale listener)
 M.tracks.PUSH_EVERY = 0.5   -- seconds between panel pushes while the driven line is recorded
 
--- The three placement keys, registered with BeamMP's keybind API (MPKeybindsGE): proper actions under Options >
--- Controls > BeamMP that exist only while connected to a BeamComp server. No default key: any default collides
--- with somebody's binding. The controls window (/keys) lists them for race admins; BeamCompControls/bindings.js
--- carries the same three action names.
+-- The placement key, registered with BeamMP's keybind API (MPKeybindsGE): a proper action under Options > Controls >
+-- BeamMP that exists only while connected to a BeamComp server. No default key: any default collides with somebody's
+-- binding. The controls window (/keys) lists it for race admins; BeamCompTrackEditor/keys.js and
+-- BeamCompControls/bindings.js carry the same action name (ADR-0069 amendment 2026-12-05: one key, the course's order
+-- decides what a gate is).
 M.tracks.KEYS = {
-    {action = "beamcompTrackStart", what = "start", title = "BeamComp track: set start",
-        desc = "Track editor: puts the start line at your car."},
-    {action = "beamcompTrackCheckpoint", what = "checkpoint", title = "BeamComp track: checkpoint here",
-        desc = "Track editor: puts a checkpoint at your car."},
-    {action = "beamcompTrackFinish", what = "finish", title = "BeamComp track: set finish",
-        desc = "Track editor: puts the finish at your car."},
+    {action = "beamcompTrackPlace", what = "place", title = "BeamComp track: place gate",
+        desc = "Track editor: puts the next gate at your car."},
 }
 
 -- Every way out of the track editor, and what each does with a race-setup panel that stepped aside for it
@@ -6574,7 +6571,6 @@ function M.tracks.push_state()
     summary.keys = M.tracks.keys_registered > 0
     summary.result = M.tracks.last_result
     summary.mouse = M.tracks.mouse.on
-    summary.armed = M.tracks.mouse.armed
     summary.mouseKeys = M.tracks.mouse.keys
     guihooks.trigger("BeamCompTrackState", summary)
 end
@@ -6794,7 +6790,7 @@ end
 
 -- ----- the keys -----------------------------------------------------------------------------------------------
 
--- Register the three placement keys with BeamMP (probed: without its keybind API the panel buttons remain). The
+-- Register the placement key with BeamMP (probed: without its keybind API the panel button remains). The
 -- listener looks the extension up when the key is pressed, so a GE Lua reload never leaves it calling old code, and
 -- runs it guarded: it is called from BeamMP's key dispatch, which an error of ours must not cut short.
 function M.tracks.register_keys()
@@ -6838,14 +6834,15 @@ function M.tracks.unregister_keys()
 end
 
 -- ----- the mouse mode (ADR-0070) ------------------------------------------------------------------------------
--- The Free camera button flies the game's own free camera over the map. A left click on the ground sets a gate, and
--- holding while moving the mouse turns it (left, right) and sets its width (up, down); a click picks a gate, a drag
--- moves it, a drag on a post of the selected gate turns and widens it, a click on the line between two gates inserts
--- one there; Set start and Set finish arm the next click. Delete, Ctrl+Z and Enter (place at the crosshair) act only in
--- the mode. race/trackinput.lua brings the click and the keys (an action map of our own, pushed only now) and reads the
--- world, race/trackmouse.lua decides what a press picks and what its motion does, race/trackeditor.lua keeps the course
--- and its undo steps. Every way out of the editor ends the mode first (M.tracks.leave), its own ways out are
--- M.tracks.MOUSE_EXITS, and the camera keeps gridcam's one memory per visit (ADR-0063).
+-- The Free camera button flies the game's own free camera over the map. A left click on the ground sets a gate after
+-- the last (the first is the start, on a sprint the newest is the finish), and holding while moving the mouse turns it
+-- (left, right) and sets its width (up, down); a click picks a gate, a drag moves it, a drag on a post of the selected
+-- gate turns and widens it, a click on the line between two gates inserts one there. Delete, Ctrl+Z and Enter (place at
+-- the crosshair) act only in the mode. race/trackinput.lua brings the click and the keys (an action map of our own,
+-- pushed only now) and reads the world, race/trackmouse.lua decides what a press picks and what its motion does,
+-- race/trackeditor.lua keeps the course and its undo steps. Every way out of the editor ends the mode first
+-- (M.tracks.leave), its own ways out are M.tracks.MOUSE_EXITS, and the camera keeps gridcam's one memory per visit
+-- (ADR-0063).
 
 M.tracks.MOUSE_CAMERA_GRACE = 0.5          -- seconds after the start before a missing free camera ends the mode
 M.tracks.MOUSE_CAMERA_FRAMES = 3           -- frames in a row without the free camera that end it
@@ -6856,7 +6853,7 @@ M.tracks.MOUSE_PUSH_EVERY = 0.1            -- seconds between panel pushes while
 
 -- The mode's state, rebuilt by every start and end. `keys`: the click and the keys reach us (the map was pushed).
 function M.tracks.mouse_state(on)
-    return {on = on == true, armed = nil, gesture = nil, hover = nil, camera = nil, crosshair = nil, session = nil,
+    return {on = on == true, gesture = nil, hover = nil, camera = nil, crosshair = nil, session = nil,
         entered = 0, not_free = 0, keys = true, presses = 0, unlogged = 0, last_line = -math.huge, push_wait = 0,
         ui_presses = 0, ui_line_at = -math.huge}
 end
@@ -6921,8 +6918,8 @@ function M.tracks.mouse_on()
     M.tracks.push_state()
 end
 
--- The mode ends by `exit`, the camera answered as `answer` says: a press in progress is put back, the arm goes, the
--- map is popped and the blocks are released, then gridcam answers the camera (nothing happens to it without a memory).
+-- The mode ends by `exit`, the camera answered as `answer` says: a press in progress is put back, the map is popped
+-- and the blocks are released, then gridcam answers the camera (nothing happens to it without a memory).
 -- Every way out of the editor calls this, so it is safe with the mode off.
 function M.tracks.mouse_off(exit, answer)
     local was_on = M.tracks.mouse.on
@@ -6971,12 +6968,8 @@ function M.tracks.mouse_cursor()
     return {ray = ray, ground = ground, why = ground_why, xy = x and {x = x, y = y} or nil, xy_source = source}
 end
 
--- What a press would pick: an armed start or finish goes wherever the cursor meets the ground, anything else follows
--- the picking order (race/trackmouse.lua).
+-- What a press would pick, in the picking order (race/trackmouse.lua).
 function M.tracks.mouse_pick(cursor, course, closed)
-    if M.tracks.mouse.armed then
-        return cursor.ground and {kind = "ground", point = cursor.ground} or {kind = "none"}
-    end
     return M.trackmouse.pick(cursor.ray, cursor.ground, course, M.trackeditor.selected_position(), closed)
 end
 
@@ -6995,7 +6988,7 @@ function M.tracks.mouse_hover(cursor)
     end
     local slot = nil
     if pick.kind == "ground" or pick.kind == "line" then
-        slot = M.trackmouse.slot(pick, M.tracks.mouse.armed, course, closed)
+        slot = M.trackmouse.slot(pick, course, closed)
     end
     return {pick = pick, course = course, label = M.trackmouse.hover_label(pick, slot, course)}
 end
@@ -7008,16 +7001,11 @@ function M.tracks.mouse_step(dt)
     end
     local editor = M.trackeditor.state
     if editor.session ~= mouse.session or (mouse.gesture and not editor.active) then
-        -- Another session (New, Load) or none: a press in progress and an arm belonged to the old one.
+        -- Another session (New, Load) or none: a press in progress belonged to the old one.
         mouse.session = editor.session
         if mouse.gesture then
             M.tracks.mouse_finish("cancelled (the track changed)")
         end
-        mouse.armed = nil
-        M.tracks.push_state()
-    end
-    if mouse.armed == "finish" and editor.kind ~= "sprint" then
-        mouse.armed = nil
         M.tracks.push_state()
     end
     mouse.camera = M.trackinput.camera()
@@ -7031,40 +7019,34 @@ function M.tracks.mouse_step(dt)
     end
 end
 
--- A new gate where `pick` says ("ground" or "line", or the armed start or finish), with the start value: the heading
--- from the gate before it, or the camera's horizontal look `look`; the width of the next gates; GATE_LIFT above the
--- surface. Inside begin_edit, so a hold that follows joins its undo step; the caller commits or cancels. Returns
--- {position, start, label}, or nil plus why not.
+-- A new gate where `pick` says ("ground" or "line"), with the start value: the heading from the gate before it, or the
+-- camera's horizontal look `look`; the width of the next gates; GATE_LIFT above the surface. Inside begin_edit, so a
+-- hold that follows joins its undo step; the caller commits or cancels. Returns {position, start, label}, or nil plus
+-- why not.
 function M.tracks.mouse_new_gate(pick, look)
-    local mouse = M.tracks.mouse
     local editor = M.trackeditor.state
     local course = M.trackeditor.course_poses()
-    local slot = M.trackmouse.slot(pick, mouse.armed, course, editor.kind == "circuit")
+    local slot = M.trackmouse.slot(pick, course, editor.kind == "circuit")
     local point = pick.point
     local surface = point.z
     if pick.kind == "line" and not pick.on_ground then
         surface = placement.ground_z(point.x, point.y, point.z, M.trackinput.GROUND_WINDOW) or point.z
     end
     local heading = M.trackmouse.start_heading(slot.previous and slot.previous.pose, point, look)
-    local label = (slot.what == "start" and "set the start") or (slot.what == "finish" and "set the finish")
-        or ((pick.kind == "line" and "insert " or "place ") .. slot.name)
+    local label = (pick.kind == "line" and "insert " or "place ") .. slot.name
     local lift = M.trackmouse.GATE_LIFT
-    M.trackeditor.begin_edit(label, slot.what == "finish")
-    local ok, position = M.trackeditor.place_at(slot.what, {x = point.x, y = point.y, z = surface + lift, h = heading,
-        w = editor.width, lift = lift}, slot.index)
+    M.trackeditor.begin_edit(label)
+    local ok, position = M.trackeditor.place_at({x = point.x, y = point.y, z = surface + lift, h = heading,
+        w = editor.width, lift = lift}, slot.position)
     if not ok then
         M.trackeditor.cancel_edit()
         return nil, position
     end
-    mouse.armed = nil
     return {position = position, start = {h = heading, w = editor.width}, label = label}
 end
 
 -- What a press picked, in words for its log line.
-function M.tracks.mouse_picked(pick, course, armed)
-    if armed then
-        return "the armed " .. armed
-    end
+function M.tracks.mouse_picked(pick, course)
     if pick.kind == "post" then
         return pick.side .. " post of " .. course[pick.position].label
     end
@@ -7111,11 +7093,11 @@ function M.tracks.mouse_press()
     local course = M.trackeditor.course_poses()
     local pick = M.tracks.mouse_pick(cursor, course, editor.kind == "circuit")
     if pick.kind == "none" then
-        M.tracks.mouse_line(string.format("mouse press %d: nothing under the cursor (%s)%s", number,
-            tostring(cursor.why), mouse.armed and (", the " .. mouse.armed .. " stays armed") or ""))
+        M.tracks.mouse_line(string.format("mouse press %d: nothing under the cursor (%s)", number,
+            tostring(cursor.why)))
         return
     end
-    local gesture = {number = number, picked = M.tracks.mouse_picked(pick, course, mouse.armed), at = cursor.ground
+    local gesture = {number = number, picked = M.tracks.mouse_picked(pick, course), at = cursor.ground
         or pick.point, xy0 = cursor.xy, xy_source = cursor.xy_source, dir0 = cursor.ray.dir, moved = 0,
         active = false, saw_down = false, up_frames = 0}
     if pick.kind == "gate" or pick.kind == "post" then
@@ -7404,8 +7386,8 @@ function M.track_clear()
     M.tracks.push_state()
 end
 
--- A key (MPKeybindsGE) or a panel button placed the start, a checkpoint or the finish at the car.
-function M.track_place(what)
+-- The placement key (MPKeybindsGE) or the panel's Place gate put the next gate at the car.
+function M.track_place()
     if not M.tracks.can_edit() then
         return
     end
@@ -7414,7 +7396,7 @@ function M.track_place(what)
         notice.say("Get in a car to place the track.", "warning")
         return
     end
-    local ok, placed = M.trackeditor.place(what, pose)
+    local ok, placed = M.trackeditor.place(pose)
     if ok then
         log("I", M.tracks.LOG_TAG, string.format("%s placed at (%.1f, %.1f, %.1f), heading %.0f, width %.1f m",
             placed, pose.x, pose.y, pose.z, pose.h, M.trackeditor.state.width))
@@ -7422,7 +7404,7 @@ function M.track_place(what)
     M.tracks.answer(ok, placed)
 end
 
--- A placement key was pressed. It acts only while a session is open; a repeat within KEY_REPEAT is the same press.
+-- The placement key was pressed. It acts only while a session is open; a repeat within KEY_REPEAT is the same press.
 function M.track_key(what)
     local now = os.clockhp()
     if now - (M.tracks.key_pressed[what] or -math.huge) < M.tracks.KEY_REPEAT then
@@ -7433,7 +7415,7 @@ function M.track_key(what)
         log("I", M.tracks.LOG_TAG, "track editor key '" .. tostring(what) .. "' pressed with no track being edited")
         return
     end
-    M.track_place(what)
+    M.track_place()
 end
 
 function M.track_select(position)
@@ -7502,39 +7484,8 @@ function M.track_mouse_toggle()
     end
 end
 
--- Set start / Set finish in the mouse mode: the next click in the world places it, with the same hold as a gate. A
--- second press of the same button disarms; a placement, another track and the mode's end disarm too.
-function M.track_arm(what)
-    if not M.tracks.can_edit() then
-        return
-    end
-    local mouse = M.tracks.mouse
-    if not mouse.on then
-        notice.say("Switch the free camera on first.", "warning")
-        return
-    end
-    local editor = M.trackeditor.state
-    if mouse.armed == what then
-        mouse.armed = nil
-    elseif what == "start" then
-        mouse.armed = "start"
-    elseif what ~= "finish" then
-        log("W", M.tracks.LOG_TAG, "nothing to arm called '" .. tostring(what) .. "'")
-    elseif editor.kind ~= "sprint" then
-        notice.say("A circuit finishes on its start line. Switch the track to sprint for a finish of its own.",
-            "warning")
-    elseif not editor.start then
-        notice.say("Set the start first.", "warning")
-    else
-        mouse.armed = "finish"
-    end
-    log("I", M.tracks.LOG_TAG, "mouse mode: " .. (mouse.armed and ("the next click sets the " .. mouse.armed)
-        or "nothing armed"))
-    M.tracks.push_state()
-end
-
--- Place at the crosshair (the panel's button and Enter): a new gate, or the armed start or finish, where the screen
--- centre meets the ground, with the start value. The path that works whatever becomes of the click.
+-- Place at the crosshair (the panel's button and Enter): a new gate where the screen centre meets the ground, with the
+-- start value. The path that works whatever becomes of the click.
 function M.track_crosshair()
     if not M.tracks.can_edit() then
         return
