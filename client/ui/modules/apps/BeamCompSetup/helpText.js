@@ -228,11 +228,18 @@ export const TIPS = {
         + '(exact)" follows the race line instead (for routes that leave the road).',
     aiAggr: 'How hard they fight for position, 0 to 1. Empty uses the value from the difficulty setting, '
         + 'shown grayed out in the field.',
-    aiSkill: 'How cleanly and quickly they drive, 0 to 1. Empty uses the value from the difficulty '
-        + 'setting.',
+    // What the game's own race missions make of a skill (race/ai.lua skill_parameters): the pull of the line into a
+    // curve and the speed of a sideways move away from a car alongside.
+    aiSkill: 'How well they take corners and how quickly they make room for a car beside them, 0 to 1. '
+        + 'Empty uses the value from the difficulty setting.',
     aiRubber: 'How much they speed up when behind and ease off when ahead, 0 to 1. Higher keeps the field '
         + 'together.',
     aiAvoid: 'Let them steer around other cars instead of driving into them.',
+    // The game AI's racing mode, the one its race missions switch on. On unless unticked.
+    aiRacing: 'Let them drive like the opponents in the game\'s own races and look for a way past a slower '
+        + 'car.',
+    // The game AI's off-road drive style: traction control and brake control step in less. Off unless ticked.
+    aiOffroad: 'For races mainly on rough ground: they ease off less when the wheels slip.',
     // --- Tournament ---
     // Every setting of this section waits for Confirm (ADR-0037 amendment 2026-11-11). Said once, here, rather than
     // on every control of the section.

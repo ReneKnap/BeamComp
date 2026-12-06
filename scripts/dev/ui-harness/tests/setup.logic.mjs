@@ -232,9 +232,14 @@ function tipContexts() {
     return contexts;
 }
 
-// Help texts of controls added after the port, each for a feature of its own (ADR-0069). The original never had them:
-// they are held by the two-way key check and the copy rules (setup.track.test.mjs) instead.
-export const ADDED_TIPS = ['editTrack', 'newTrack', 'trackRoute'];
+// Help texts of controls added after the port, each for a feature of its own (ADR-0069; aiRacing and aiOffroad:
+// ADR-0036 amendment 2026-12-06). The original never had them: they are held by the two-way key check and the copy
+// rules (setup.track.test.mjs, setup.airacing.test.mjs) instead.
+export const ADDED_TIPS = ['editTrack', 'newTrack', 'trackRoute', 'aiRacing', 'aiOffroad'];
+
+// Help texts rewritten after the port because the control does something else now: Skill sets what the game's own
+// race missions make of a skill (ADR-0036 amendment 2026-12-06). Each stays a plain text and must not be the old one.
+export const CHANGED_TIPS = ['aiSkill'];
 
 export async function assertTipsMatch({ vfs } = {}) {
     const port = await portedLogic(vfs);
@@ -249,6 +254,11 @@ export async function assertTipsMatch({ vfs } = {}) {
         const before = original.TIPS[key];
         const after = port.TIPS[key];
         assert.equal(typeof after, typeof before, key);
+        if (CHANGED_TIPS.includes(key)) {
+            assert.equal(typeof after, 'string', `the changed help text ${key} is a plain text`);
+            assert.notEqual(after, before, `the changed help text ${key} is not the original's any more`);
+            continue;
+        }
         if (typeof before !== 'function') {
             assert.equal(after, before, key);
             continue;

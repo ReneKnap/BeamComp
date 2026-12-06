@@ -12,6 +12,7 @@ import { useHooks } from '../BeamCompShared/hooks.js';
 import { consoleReporter } from '../BeamCompShared/errors.js';
 import { asArray } from '../BeamCompShared/lists.js';
 import {
+    AI_SWITCH_DEFAULTS,
     buildFormat,
     buildOverrides,
     classModels,
@@ -20,6 +21,7 @@ import {
     defaultHint,
     formOver,
     freshForm,
+    isAiSwitchOn,
     num,
     parseRequest,
     rosterModels,
@@ -441,6 +443,22 @@ export function createPanel(root) {
         return tipText(key, panel);
     }
 
+    // ----- Racing mode and Off-road style (ADR-0036 amendment 2026-12-06) --------------------------------------------
+
+    function aiSwitch(field) {
+        return isAiSwitchOn(panel.form, field);
+    }
+
+    // The form holds a switch only while it differs from its default: back on the default the key goes, so an absent
+    // one keeps meaning that default, in the request and in a stored form alike.
+    function setAiSwitch(field, isOn) {
+        if (isOn === AI_SWITCH_DEFAULTS[field]) {
+            delete panel.form[field];
+            return;
+        }
+        panel.form[field] = isOn;
+    }
+
     // ----- The race request and the staged grid (ADR-0037 amendments 2026-10-06 and 2026-11-11) ---------------------
 
     // The request Confirm & Build Grid sends, the ONE builder of it: Confirm sends what this returns and the staged
@@ -782,7 +800,7 @@ export function createPanel(root) {
         prefetchConfigs, holdHint, lapsHint, serverHint, aiParamHint, tip, gridStale, confirmIdle, refresh,
         requestCarLists, editGrid, prepareRace, startRaceGo, canCancel, cancelRace, endRace, close, setDriverNames,
         resetUiLayout, formJson, customRace, trackRoute, trackRouteOpts, trackRouteLabel, pickTrackRoute,
-        openTrackEditor, raceRequest,
+        openTrackEditor, raceRequest, aiSwitch, setAiSwitch,
     });
     panel.formats = createFormats({ panel, hooks });
     panel.roster = createRoster({ panel, hooks });
