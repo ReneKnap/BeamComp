@@ -41,19 +41,28 @@ local AI_MODEL = "etk800"
 
 -- Difficulty presets (ADR-0036 Etappe B): each maps to BeamNG `ai` driving parameters. The default
 -- (medium) keeps the proof's defensive 0.6 aggression. rubberband is OFF in every preset -- a catch-up
--- band is only enabled by an explicit airubber= override, never by a preset. aggression is the proven
--- knob; skill/rubberband/avoidCars are layered as guarded VE calls (spike, see optional_param_calls).
+-- band is only enabled by an explicit airubber= override, never by a preset. Every preset drives in the
+-- game's racing mode and without the off-road style (ADR-0036 amendment 2026-12-06); what each value sets
+-- on the car is trailing_calls' business.
 local PRESETS = {
-    easy = {aggression = 0.35, skill = 0.5, rubberband = 0, avoidCars = true},
-    medium = {aggression = 0.6, skill = 0.75, rubberband = 0, avoidCars = true},
-    hard = {aggression = 0.95, skill = 1.0, rubberband = 0, avoidCars = true},
+    easy = {
+        aggression = 0.35, skill = 0.5, rubberband = 0, avoidCars = true, racing = true, offroad = false,
+    },
+    medium = {
+        aggression = 0.6, skill = 0.75, rubberband = 0, avoidCars = true, racing = true, offroad = false,
+    },
+    hard = {
+        aggression = 0.95, skill = 1.0, rubberband = 0, avoidCars = true, racing = true, offroad = false,
+    },
 }
 local DEFAULT_PRESET = "medium"
 
 -- Resolve the effective AI driving parameters for a race (ADR-0036 Etappe B + Step-3b). Precedence per
 -- parameter: explicit ai*= override (config.params) -> the named preset (config.preset) -> the aiRace
 -- content defaults (content_defaults, only when no preset was given) -> the built-in default preset.
--- Returns {aggression, skill, rubberband, avoidCars, route} the drive command reads. `route` selects the AI
+-- Returns {aggression, skill, rubberband, avoidCars, racing, offroad, route} the drive command reads.
+-- `racing` puts the cars into the game AI's racing mode (airacing=on|off, on unless switched off), `offroad`
+-- gives them its off-road drive style (aioffroad=on|off, off unless switched on). `route` selects the AI
 -- route variant (airoute=snap|direct, default "snap"): "snap" snaps the route onto the road navgraph (the
 -- default), "direct" drives the exact authored line via a per-race custom navgraph (off-road capable).
 function M.resolve_params(config, content_defaults)
@@ -65,6 +74,8 @@ function M.resolve_params(config, content_defaults)
         skill = preset.skill,
         rubberband = preset.rubberband,
         avoidCars = preset.avoidCars,
+        racing = preset.racing,
+        offroad = preset.offroad,
         route = "snap",
     }
     -- With no explicit preset, let the content's authored defaults fill the two knobs it carries.
@@ -95,10 +106,42 @@ function M.resolve_params(config, content_defaults)
     if overrides.avoid ~= nil then
         params.avoidCars = overrides.avoid
     end
+    -- Only a boolean moves one of the two switches: an absent value is the preset's, which is how a request
+    -- from before them, an untouched panel and a typed /race without the token all read.
+    if type(overrides.racing) == "boolean" then
+        params.racing = overrides.racing
+    end
+    if type(overrides.offroad) == "boolean" then
+        params.offroad = overrides.offroad
+    end
     if overrides.route == "snap" or overrides.route == "direct" then
         params.route = overrides.route
     end
     return params
+end
+
+-- (public) What a skill value sets on the game AI, as {skill, edgeDist, turnForceCoef, awarenessForceCoef},
+-- or nil without a skill. The formula of the game's own race missions (flowgraph node gameplay/race/
+-- raceAiParameters.lua, fed by an aiRace mission's racerSkill) minus its per-driver random term: every AI of
+-- a race gets the same values. The ONE place the formula lives; the drive command sends what this returns.
+--   skill              -- the value the formula ran on: the input held to 0..1, as the node holds it.
+--   edgeDist           -- metres kept from the road's edge. Read by nothing in 0.40.6's lua/vehicle/ai.lua;
+--                         sent because the missions send it.
+--   turnForceCoef      -- how hard the planner pulls the line into a curve (engine default 2).
+--   awarenessForceCoef -- how fast the car moves aside for one beside it (engine default 0.25).
+function M.skill_parameters(skill)
+    local value = tonumber(skill)
+    if not value then
+        return nil
+    end
+    value = math.max(0, math.min(1, value))
+    local curve = value ^ 1.5
+    return {
+        skill = value,
+        edgeDist = math.max(0, math.min(1.5, 1.5 - value * 1.5)),
+        turnForceCoef = math.max(0.01, math.min(10, 4 * curve)),
+        awarenessForceCoef = math.max(0.01, math.min(0.5, 0.25 * curve)),
+    }
 end
 
 -- The presets' driving numbers for the setup panel's placeholder hints (ADR-0037): the grey
@@ -728,50 +771,68 @@ local function resolve_waypoint_names(route)
     return names, positions
 end
 
--- The optional difficulty-parameter VE calls beyond aggression (SPIKE, ADR-0036 Etappe B). skill,
--- rubberband and avoidCars have no stable ai.driveUsingPath argument across engine versions, so each is
--- emitted as its own pcall-wrapped call: pcall(ai.setX, v) is safe even when ai.setX is nil (pcall catches
--- the nil-call), so a missing API no-ops instead of breaking the proven drive. Returns a "; "-joined call
--- list (possibly empty). rubberband is only emitted when > 0 (off by default in every preset).
+-- The VE calls that give a car its driving parameters beyond aggression, as one "; "-joined list a drive
+-- command appends AFTER its ai.driveUsingPath / ai.setMode('span') (ADR-0036 amendment 2026-12-06). The
+-- place is the point. In lua/vehicle/ai.lua (0.40.6) driveUsingPath goes setState{mode='manual'} ->
+-- setMode() -> resetMapAndRoute() -> resetParameters(), then writes driveStyle and avoidCars itself, and
+-- ai.setMode('manual'|'span') resets the same way: whatever was set BEFORE the call is back at the
+-- engine's defaults (turnForceCoef 2, awarenessForceCoef 0.25, driveStyle 'default', avoidCars 'off').
+-- The game's own race missions queue theirs after the drive call too (aiRace/race.flow.json: Race AI
+-- Parameters hangs off the Activate Race node's `active`, which is set after startAiVehicle ran).
 --
--- In-game effectiveness on BeamNG 0.38.5 (2-client, 2026-06-13): `aggression` and `avoidCars` have a clear
--- visible effect; `aiskill=` has NO visible effect (kept best-effort). The old `aispeed=` speed-mode knob
--- was inert and has been retired. See memory beamcomp-ai-driving-findings.
-local function optional_param_calls(params)
+-- Every call is pcall(ai.setX, v): a function this game version lacks is a caught nil-call, never a broken
+-- drive.
+--   * setAvoidCars  -- 'on' also lets the racing mode look for a way past: it builds its two side plans
+--                      only while it sees a car ahead, and it sees none with avoidance off.
+--   * setParameters -- the three values Skill stands for (M.skill_parameters), plus the off-road drive
+--                      style when it is on (less throttle and brake cut on slip). Off sends nothing, the
+--                      drive call has just set 'default'.
+--   * setRacing     -- ALWAYS sent, false included: the flag survives every reset on the vehicle, so
+--                      "nothing" would leave a car in the mode a previous arm put it in.
+--   * setRubberbandValue -- does not exist in the engine (neither did setSkill, which is why aiskill= did
+--                      nothing until it got the missions' meaning). Kept as it was, only for a value > 0
+--                      (backlog ai-rubberband-knob-is-dead).
+local function trailing_calls(params)
     local calls = {}
-    if params.skill ~= nil then
-        calls[#calls + 1] = string.format("pcall(ai.setSkill, %.2f)", params.skill)
-    end
     if params.rubberband and params.rubberband > 0 then
         calls[#calls + 1] = string.format("pcall(ai.setRubberbandValue, %.2f)", params.rubberband)
     end
     if params.avoidCars ~= nil then
         calls[#calls + 1] = string.format("pcall(ai.setAvoidCars, %q)", params.avoidCars and "on" or "off")
     end
+    local fields = {}
+    local line = M.skill_parameters(params.skill)
+    if line then
+        fields[#fields + 1] = string.format("edgeDist = %.3f, turnForceCoef = %.3f, awarenessForceCoef = %.3f",
+            line.edgeDist, line.turnForceCoef, line.awarenessForceCoef)
+    end
+    if params.offroad == true then
+        fields[#fields + 1] = "driveStyle = 'offRoad'"
+    end
+    if #fields > 0 then
+        calls[#calls + 1] = "pcall(ai.setParameters, {" .. table.concat(fields, ", ") .. "})"
+    end
+    calls[#calls + 1] = string.format("pcall(ai.setRacing, %s)", tostring(params.racing ~= false))
     return table.concat(calls, "; ")
 end
 
 -- The VE-side Lua that drives one AI car (SPIKE #1, ADR-0036): set manual AI + the resolved aggression,
 -- then either follow the resolved navgraph waypoints (ai.driveUsingPath) or, if none resolved, span the
 -- road network so the car still drives. The proven driveUsingPath arg set (wpTargetList/noOfLaps/
--- aggression) is kept byte-for-byte; the Etappe-B difficulty params ride as guarded trailing calls
--- (optional_param_calls) so they never regress the proven drive. Trivial + cannot throw -- the heavy
--- navgraph lookup happened GE-side. Multi-lap repetition is baked into `names_literal` (noOfLaps does NOT
--- loop a wpTargetList, verified in-game), so noOfLaps stays 1.
+-- aggression) is kept byte-for-byte; the other driving parameters ride as guarded trailing calls
+-- (trailing_calls, which says why they stand behind the drive call) so they never regress the proven
+-- drive. Trivial + cannot throw -- the heavy navgraph lookup happened GE-side. Multi-lap repetition is
+-- baked into `names_literal` (noOfLaps does NOT loop a wpTargetList, verified in-game), so noOfLaps stays 1.
 local function drive_command(names_literal, params)
-    local extras = optional_param_calls(params)
-    if extras ~= "" then
-        extras = "; " .. extras
-    end
     if names_literal == "" then
         return string.format(
-            "ai.setMode('manual'); ai.setAggression(%.2f); ai.setMode('span')%s",
-            params.aggression, extras)
+            "ai.setMode('manual'); ai.setAggression(%.2f); ai.setMode('span'); %s",
+            params.aggression, trailing_calls(params))
     end
     return string.format(
         "ai.setMode('manual'); ai.setAggression(%.2f); "
-        .. "ai.driveUsingPath({wpTargetList = {%s}, noOfLaps = 1, aggression = %.2f})%s",
-        params.aggression, names_literal, params.aggression, extras)
+        .. "ai.driveUsingPath({wpTargetList = {%s}, noOfLaps = 1, aggression = %.2f}); %s",
+        params.aggression, names_literal, params.aggression, trailing_calls(params))
 end
 
 -- Append `name` to `names` unless it repeats the current tail. ai.driveUsingPath dislikes
@@ -1428,19 +1489,15 @@ end
 -- The VE-side Lua that drives one AI car along the installed custom race map (ADR-0036 Step-3b): manual AI
 -- + the resolved aggression, then the non-teleporting ai.driveUsingPath{wpTargetList} over the bc nodes.
 -- The map is complete (map.reset built it), so no field patching is needed -- BeamNG's planner handles
--- curvature/speed/lanes. The Etappe-B difficulty params ride as guarded trailing calls. With no targets it
--- spans the road network so the car still drives. noOfLaps is not used (the lap sequence is baked into the
--- wpTargetList). `names` are the custom-map node names ("bc7"), quoted verbatim -- byte-identical to the
--- "'bc%d'" formatting this builder used while it took node indices.
+-- curvature/speed/lanes. The other driving parameters ride behind the drive call (trailing_calls). With no
+-- targets it spans the road network so the car still drives. noOfLaps is not used (the lap sequence is
+-- baked into the wpTargetList). `names` are the custom-map node names ("bc7"), quoted verbatim --
+-- byte-identical to the "'bc%d'" formatting this builder used while it took node indices.
 local function drive_command_wptargets(names, params)
-    local extras = optional_param_calls(params)
-    if extras ~= "" then
-        extras = "; " .. extras
-    end
     if #names == 0 then
         return string.format(
-            "ai.setMode('manual'); ai.setAggression(%.2f); ai.setMode('span')%s",
-            params.aggression, extras)
+            "ai.setMode('manual'); ai.setAggression(%.2f); ai.setMode('span'); %s",
+            params.aggression, trailing_calls(params))
     end
     local quoted = {}
     for _, name in ipairs(names) do
@@ -1448,8 +1505,8 @@ local function drive_command_wptargets(names, params)
     end
     return string.format(
         "ai.setMode('manual'); ai.setAggression(%.2f); "
-        .. "ai.driveUsingPath({wpTargetList={%s},aggression=%.2f})%s",
-        params.aggression, table.concat(quoted, ","), params.aggression, extras)
+        .. "ai.driveUsingPath({wpTargetList={%s},aggression=%.2f}); %s",
+        params.aggression, table.concat(quoted, ","), params.aggression, trailing_calls(params))
 end
 
 -- ===== the rolling route window =================================================================
@@ -1474,7 +1531,16 @@ end
 --     the LAST TARGET WE ARMED, and each pathExtend moves that end to the last target of the block it
 --     appended. The engine's own path clean-up only ever trims the FRONT, so the joint chains.
 --   * ai.driveUsingPath, by contrast, is a hard reset (setState -> setMode -> resetMapAndRoute) and makes
---     the car re-plan from its live position. That is why it is the fallback and not the mechanism.
+--     the car re-plan from its live position. That is why it is the fallback and not the mechanism. The
+--     same reset puts the driving parameters back to the engine's defaults, so every drive command carries
+--     them again behind the call (trailing_calls); ai.setPath resets nothing and carries nothing.
+--
+-- All of it holds in the game AI's racing mode, which every car now drives in unless it is switched off
+-- (re-read in 0.40.6's lua/vehicle/ai.lua, ADR-0036 amendment 2026-12-06): the manual-mode tick calls
+-- validateInput -> newManualPath -> pathExtend BEFORE it branches on the racing flag, the joint is the
+-- path's END, and what racing changes is that the path's FRONT is no longer trimmed at all. The path then
+-- grows by every node driven, which costs memory (two array slots per node) and no per-frame work: the
+-- racing planner indexes the path and never walks it.
 --
 -- One namespace table carries the whole thing, so it costs a single top-level local (the 200-local
 -- ceiling, CLAUDE.md).
@@ -1496,7 +1562,8 @@ local REFILL_AT = 20
 -- end of its block as soon as that end comes within braking distance. Where route points are far apart,
 -- five targets of margin is far more than 550 m and the count rule fires first; where they are close
 -- together it is not, and without this the AI would lift at every block seam. Above the engine's own 550 m
--- plan ceiling the planner cannot see the end of the block at all.
+-- plan ceiling the planner cannot see the end of the block at all. The racing mode's planner looks 300 m
+-- ahead at most (raceplanAhead's own clamp) and ends a path the same way, so the margin only grows there.
 local REFILL_DISTANCE = 600.0
 
 -- The distance rule only ever tops a car up while a block's worth of targets or fewer is still ahead of
