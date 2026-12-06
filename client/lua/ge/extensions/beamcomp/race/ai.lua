@@ -2,9 +2,10 @@
 --
 -- Lives at lua/ge/extensions/beamcomp/race/ai.lua inside the client mod zip. Target: client GE
 -- (LuaJIT 5.1). Stateless and reload-safe: this module holds no file-scope mutable state -- the caller
--- (init.lua) owns the tracked AI-car list, the remote id sets and the rolling-route-window store in its
--- M.state and passes them back in, exactly like race/cones.lua. (M.state itself does not survive a GE
--- Lua reload -- see its header in init.lua; what makes this module reload-safe is holding nothing.)
+-- (init.lua) owns the tracked AI-car list, the remote id sets, the rolling-route-window store and the
+-- driving probe in its M.state and passes them back in, exactly like race/cones.lua. (M.state itself does
+-- not survive a GE Lua reload -- see its header in init.lua; what makes this module reload-safe is holding
+-- nothing.)
 --
 -- An AI opponent is "a cone that drives itself" (ADR-0036): only the race owner (the /race issuer,
 -- flagged with aiSlots in its raceStart) spawns the AI cars, BeamMP propagates them to every other
@@ -123,7 +124,8 @@ end
 -- (public) What a skill value sets on the game AI, as {skill, edgeDist, turnForceCoef, awarenessForceCoef},
 -- or nil without a skill. The formula of the game's own race missions (flowgraph node gameplay/race/
 -- raceAiParameters.lua, fed by an aiRace mission's racerSkill) minus its per-driver random term: every AI of
--- a race gets the same values. The ONE place the formula lives; the drive command sends what this returns.
+-- a race gets the same values. The ONE place the formula lives; the drive command sends what this returns and
+-- the per-race log line prints it.
 --   skill              -- the value the formula ran on: the input held to 0..1, as the node holds it.
 --   edgeDist           -- metres kept from the road's edge. Read by nothing in 0.40.6's lua/vehicle/ai.lua;
 --                         sent because the missions send it.
@@ -781,7 +783,7 @@ end
 -- Parameters hangs off the Activate Race node's `active`, which is set after startAiVehicle ran).
 --
 -- Every call is pcall(ai.setX, v): a function this game version lacks is a caught nil-call, never a broken
--- drive.
+-- drive, and M.step_driving_probe asks one car per race which of them exist.
 --   * setAvoidCars  -- 'on' also lets the racing mode look for a way past: it builds its two side plans
 --                      only while it sees a car ahead, and it sees none with avoidance off.
 --   * setParameters -- the three values Skill stands for (M.skill_parameters), plus the off-road drive
@@ -2328,6 +2330,192 @@ function M.stop(cars)
         end
     end
 end
+
+-- ===== what the AI were armed with ==========================================================
+--
+-- trailing_calls wraps every parameter call in a pcall, so a game version without ai.setRacing or
+-- ai.setParameters cannot break the drive. The same guard would make the loss silent: the AI would simply
+-- drive without the racing mode, and nothing would say so. The functions live in the vehicle's Lua VM, so
+-- the answer has to come from a vehicle (ADR-0017: an engine touchpoint is probed, and a missing one is
+-- named). Once per race ONE car is asked, by one extra VE command:
+--   * do the two functions exist, and
+--   * what does the car hold (ai.getParameters, the engine's own getter).
+-- It is asked driving.DELAY after the race's first arm, not inside the drive command, so the answer also
+-- says the values outlived the drive call's reset and the first planner frames. The racing flag itself
+-- cannot be read back: it sits in a file local of lua/vehicle/ai.lua.
+--
+-- This module stays stateless: M.arm_driving_probe hands the caller a record to keep (init.lua
+-- M.state.ai_probe, like the window store), and the caller hands it back in. One line per race comes out
+-- of it, an `I` when everything is in place and a `W` naming what is not.
+local driving = {}
+
+driving.DELAY = 1.0     -- seconds from the first arm to the question
+driving.TIMEOUT = 5.0   -- seconds an answer may take before the line says it did not come
+driving.TOLERANCE = 0.01
+
+-- The VE side of the question, TOKEN standing for the number the answer carries back. It answers through
+-- obj:queueGameEngineLua itself, so no extension has to be loaded on an AI car. Numbers travel as Lua
+-- literals, anything unreadable as nil.
+driving.COMMAND = table.concat({
+    "local held = type(ai.getParameters) == 'function' and ai.getParameters() or nil",
+    "if type(held) ~= 'table' then held = {} end",
+    "local function num(v) v = tonumber(v) "
+        .. "local finite = v and v == v and v > -math.huge and v < math.huge "
+        .. "return finite and string.format('%.4f', v) or 'nil' end",
+    "local style = type(held.driveStyle) == 'string' and string.format('%q', held.driveStyle) or 'nil'",
+    "obj:queueGameEngineLua(string.format('if beamcomp_init and beamcomp_init.on_ai_driving then "
+        .. "beamcomp_init.on_ai_driving(TOKEN, %s, %s, %s, %s, %s, %s) end', "
+        .. "tostring(type(ai.setRacing) == 'function'), tostring(type(ai.setParameters) == 'function'), "
+        .. "num(held.edgeDist), num(held.turnForceCoef), num(held.awarenessForceCoef), style))",
+}, "; ")
+
+-- A held value for the log line, "?" for one the car could not read.
+function driving.shown(value, unit)
+    return value ~= nil and string.format("%.2f%s", value, unit) or "?"
+end
+
+-- What the asked car holds, set against what was armed: nil when the car could read nothing back, else
+-- whether a value differs plus the held values as text. A value the car did not report is not compared.
+function driving.compare(params, answer)
+    if answer.edge == nil and answer.line == nil and answer.avoid == nil and answer.style == nil then
+        return nil
+    end
+    local armed = M.skill_parameters(params.skill) or {}
+    local checks = {
+        {held = answer.edge, armed = armed.edgeDist},
+        {held = answer.line, armed = armed.turnForceCoef},
+        {held = answer.avoid, armed = armed.awarenessForceCoef},
+    }
+    local differs = false
+    for _, check in ipairs(checks) do
+        if check.held ~= nil and check.armed ~= nil
+            and math.abs(check.held - check.armed) > driving.TOLERANCE then
+            differs = true
+        end
+    end
+    local style = params.offroad == true and "offRoad" or "default"
+    if answer.style ~= nil and answer.style ~= style then
+        differs = true
+    end
+    return differs, string.format("edge %s, line %s, avoid %s, style %s",
+        driving.shown(answer.edge, " m"), driving.shown(answer.line, ""), driving.shown(answer.avoid, ""),
+        tostring(answer.style or "?"))
+end
+
+-- (public) The driving parameters as the log line names them:
+-- "racing on, skill 0.75 (edge 0.38 m, line 2.60, avoid 0.16), offroad off".
+function M.driving_text(params)
+    local line = M.skill_parameters(params.skill)
+    local skill = "no skill"
+    if line then
+        skill = string.format("skill %.2f (edge %.2f m, line %.2f, avoid %.2f)", line.skill, line.edgeDist,
+            line.turnForceCoef, line.awarenessForceCoef)
+    end
+    return string.format("racing %s, %s, offroad %s", params.racing ~= false and "on" or "off", skill,
+        params.offroad == true and "on" or "off")
+end
+
+-- (public) The race's one line about what the AI were armed with, as (level, text). `answer` is what the
+-- asked car said -- {has_racing, has_parameters, edge, line, avoid, style} -- or nil when it said nothing in
+-- time; `label` names that car. The part behind the semicolon is the tripwire after a game update.
+function M.driving_report(params, answer, label)
+    local armed = "AI driving: " .. M.driving_text(params)
+    local who = "'" .. tostring(label) .. "'"
+    if not answer then
+        return "W", string.format(
+            "%s; no answer from %s after %.0f s, ai.setRacing and ai.setParameters unverified", armed, who,
+            driving.TIMEOUT)
+    end
+    local missing = {}
+    if not answer.has_racing then
+        missing[#missing + 1] = "no ai.setRacing (the racing mode is not set)"
+    end
+    if not answer.has_parameters then
+        missing[#missing + 1] = "no ai.setParameters (skill and the off-road style are not set)"
+    end
+    if #missing > 0 then
+        return "W", armed .. "; this game version has " .. table.concat(missing, " and ")
+    end
+    local present = armed .. "; ai.setRacing and ai.setParameters present"
+    local differs, held = driving.compare(params, answer)
+    if differs == nil then
+        return "I", present .. ", values not read back (no ai.getParameters)"
+    end
+    if differs then
+        return "W", string.format("%s, but %s holds %s: something reset the AI parameters after the drive call",
+            present, who, held)
+    end
+    return "I", present .. ", held by " .. who
+end
+
+-- (public) After a race's first M.drive: the record of the question one of `cars` will be asked, for the
+-- caller to keep and hand to M.step_driving_probe each frame. `now` is the caller's clock (seconds); the
+-- token that ties the answer to this question is cut from it. nil without a car to ask.
+function M.arm_driving_probe(cars, params, now)
+    if type(cars) ~= "table" or not cars[1] or type(params) ~= "table" then
+        return nil
+    end
+    local asked = {}
+    for index, car in ipairs(cars) do
+        asked[index] = car
+    end
+    return {
+        token = math.floor(now * 1000) % 2147483647,
+        cars = asked,
+        params = params,
+        ask_at = now + driving.DELAY,
+    }
+end
+
+-- (public) Per frame while a probe is open: ask the first car that is still there once the delay is over,
+-- and say so once when no answer came in time. A late answer is still taken (M.answer_driving_probe).
+function M.step_driving_probe(probe, now)
+    if type(probe) ~= "table" or probe.done or probe.overdue then
+        return
+    end
+    if probe.asked then
+        if now >= probe.deadline then
+            probe.overdue = true
+            local level, text = M.driving_report(probe.params, nil, probe.asked.label)
+            log(level, LOG_TAG, text)
+        end
+        return
+    end
+    if now < probe.ask_at then
+        return
+    end
+    local command = driving.COMMAND:gsub("TOKEN", tostring(probe.token))
+    for _, car in ipairs(probe.cars) do
+        if window.queue(car, command) then
+            probe.asked = car
+            probe.deadline = now + driving.TIMEOUT
+            return
+        end
+    end
+    probe.done = true
+    log("W", LOG_TAG, "AI driving: " .. M.driving_text(probe.params)
+        .. "; no AI car left to ask, ai.setRacing and ai.setParameters unverified")
+end
+
+-- (public) The asked car's answer (init.lua M.on_ai_driving). Returns whether it was the open question's:
+-- another race's answer, or a second one, is dropped.
+function M.answer_driving_probe(probe, token, has_racing, has_parameters, edge, line, avoid, style)
+    if type(probe) ~= "table" or probe.done or not probe.asked or probe.token ~= token then
+        return false
+    end
+    probe.done = true
+    local level, text = M.driving_report(probe.params, {
+        has_racing = has_racing == true,
+        has_parameters = has_parameters == true,
+        edge = tonumber(edge),
+        line = tonumber(line),
+        avoid = tonumber(avoid),
+        style = type(style) == "string" and style or nil,
+    }, probe.asked.label)
+    log(level, LOG_TAG, text)
+    return true
+end
+-- ===== end what the AI were armed with ======================================================
 
 -- ===== the drag race AI (ADR-0067) ==========================================================
 -- The game's own drag launch (gameplay/drag/phaseHandlers.lua countdown/race/stop): full throttle through an

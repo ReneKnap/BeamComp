@@ -120,6 +120,10 @@ M.tracks = {}
 -- glue. Table fields for the same reason as the rest.
 M.trackinput = require("beamcomp/race/trackinput")
 M.trackmouse = require("beamcomp/race/trackmouse")
+-- What the AI were armed with (ADR-0036 amendment 2026-12-06): race/ai.lua owns the question one AI car is
+-- asked once per race and the line that comes of it, M.aidrive below (beside onAiRouteDone) keeps the open
+-- question in M.state.ai_probe. A table field for the same reason as the rest.
+M.aidrive = {}
 
 -- ===== namespace tables (the 200-local ceiling, see the header) ==========================
 -- Each of these costs exactly ONE top-level local no matter how many functions it carries, which is
@@ -380,6 +384,7 @@ M.state = {
     ai_custom_map = nil,      -- host only: true while the script-variant custom race navgraph is live (ADR-0036 Step-3b); teardown restores the real one
 
     ai_window = nil,          -- host only: per-AI rolling-route-window state keyed by AI id (race/ai.lua owns the shape; this module owns the storage, like ai_cars). Present only while a route is longer than one block; race/ai.lua M.step_window tops each car up from it. nil off-race / on a non-host
+    ai_probe = nil,           -- host only: the race's one question to an AI car about what it was armed with (race/ai.lua M.arm_driving_probe owns the shape, M.aidrive the storage), from the race's first ai.drive until the race is torn down; its presence is what keeps a later arm of the same race from asking again. nil off-race / on a non-host. Safe to lose on a GE Lua reload (ADR-0052): the reload tears the race down, and a late answer finds nothing to land in
     ai_detections = nil,      -- host only: per-AI checkpoint-detection state keyed by AI id, armed on racing (ADR-0036), or nil
     ai_laptimers = nil,       -- host only: per-AI circuit lap clock keyed by AI id, armed alongside ai_detections; feeds the proxy best-lap + run-up report (ADR-0036/0022/0041), or nil
     ai_map_pending = false,   -- host only: the aiMap (AI server ids) still has unresolved cars to broadcast (ADR-0036)
@@ -841,6 +846,7 @@ local function handle_race_start(payload)
         end
         M.state.ai_cars = nil
         M.state.ai_config = nil
+        M.state.ai_probe = nil
         M.state.ai_detections = nil
         M.state.ai_window = nil
         M.state.ai_laptimers = nil
@@ -1020,6 +1026,7 @@ local function handle_race_start(payload)
     end
     M.state.ai_cars = nil
     M.state.ai_config = nil
+    M.state.ai_probe = nil
     M.state.ai_detections = nil
     M.state.ai_window = nil
     M.state.ai_laptimers = nil
@@ -1337,6 +1344,7 @@ local function teardown_race_world()
     end
     M.state.ai_cars = nil
     M.state.ai_config = nil
+    M.state.ai_probe = nil
     M.state.ai_detections = nil
     M.state.ai_window = nil
     M.state.ai_laptimers = nil
@@ -1720,6 +1728,7 @@ local function begin_driving(plan, ai_laps)
             M.state.race.routePoints or M.state.race.checkpoints, ai_laps or M.state.race.laps, ai_params,
             M.state.race.mode == "circuit",
             {store = M.state.ai_window, backLaps = back_laps})
+        M.aidrive.note(M.state.ai_cars, ai_params, ai_route)
         M.state.ai_custom_map = ai_route and ai_route.customMap or nil
         if ai_route then
             -- A custom track's straight stretches (ADR-0069 amendment 2026-12-05), a display phrase the server appends.
@@ -2604,6 +2613,7 @@ function quali.launch_ai(car_id)
         M.state.race.laps, params, false,
         {store = M.state.ai_window, backLaps = M.state.race.laps,
             mapLive = M.state.ai_custom_map})
+    M.aidrive.note({car}, params, ai_route)
     -- LATCH, never mirror. This is the one ai.drive caller that runs many times per session (once per
     -- released driver), so it only ever SETS the flag; the four `if M.state.ai_custom_map then
     -- ai.restore_map()` sites stay the only place that clears it. Copying begin_driving's
@@ -3252,9 +3262,10 @@ function M.drag.launch_ai(run)
     end
     local race = M.state.race
     M.state.ai_window = M.state.ai_window or {}
-    local route = ai.drive({run.car}, race.routePoints or race.checkpoints, 1,
-        ai.resolve_params(M.state.ai_config, race.aiDefaults), race.mode == "circuit",
+    local params = ai.resolve_params(M.state.ai_config, race.aiDefaults)
+    local route = ai.drive({run.car}, race.routePoints or race.checkpoints, 1, params, race.mode == "circuit",
         {store = M.state.ai_window, backLaps = 1, mapLive = M.state.ai_custom_map})
+    M.aidrive.note({run.car}, params, route)
     -- Latched, never mirrored, like quali.launch_ai: the restore sites are the only ones that clear it.
     if route and route.customMap then
         M.state.ai_custom_map = true
@@ -9552,6 +9563,38 @@ function M.onAiRouteDone(vehicleId)
     ai.route_done(M.state.ai_cars, M.state.ai_window, M.state.quali_ai_held, vehicleId)
 end
 
+-- ===== what the AI were armed with (ADR-0036 amendment 2026-12-06) =================================
+-- Every drive command sets the racing mode, the skill values and the drive style through calls the game
+-- may one day lack, each guarded so the drive survives. Once per race one AI car is asked whether they
+-- exist and what it holds, and race/ai.lua writes the answer as the race's `AI driving: ...` line (tag
+-- beamcomp.ai). This is only the storage and the clock; a table field on M, because init.lua sits at
+-- 178/200 top-level locals.
+
+-- After an ai.drive: the race's first arm opens the question, every later one (a re-grid, the next staged
+-- qualifier, the next drag heat) finds it open or answered and adds nothing. `route` is ai.drive's return,
+-- nil when nothing was armed.
+function M.aidrive.note(cars, params, route)
+    if M.state.ai_probe or not route then
+        return
+    end
+    M.state.ai_probe = ai.arm_driving_probe(cars, params, os.clockhp())
+end
+
+-- Per frame: ask when the delay is over, say so when no answer came. One nil test without a question.
+function M.aidrive.step()
+    if M.state.ai_probe then
+        ai.step_driving_probe(M.state.ai_probe, os.clockhp())
+    end
+end
+
+-- The asked car's answer, queued by the VE command of race/ai.lua (driving.COMMAND). Public as
+-- beamcomp_init.on_ai_driving. An answer nobody waits for (the race is gone, another race's token) is
+-- dropped there.
+function M.on_ai_driving(token, has_racing, has_parameters, edge, line, avoid, style)
+    ai.answer_driving_probe(M.state.ai_probe, token, has_racing, has_parameters, edge, line, avoid, style)
+end
+-- ===== end what the AI were armed with =============================================================
+
 -- Send a typed { type, payload } envelope to the server -- the client->server mirror of the server's
 -- send_event (ADR-0004, ADR-0011). Encode via the shared module (the client already loads it for
 -- decode), then ship the string with TriggerServerEvent, a GE global present only inside an MP
@@ -12435,6 +12478,8 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     end
     -- Non-owner: keep resolving the relayed aiMap to local handles until every synced AI car is found.
     resolve_remote_ai()
+    -- Host only: the race's one question to an AI car about what it was armed with. Inert otherwise.
+    M.aidrive.step()
     -- Host only: keep the race's prop set derived and relayed while anything about it is still moving
     -- (ADR-0062). One boolean test when there is nothing pending.
     identity.prop_map_step(dtReal)
