@@ -30,6 +30,8 @@ local vehiclespecs = require("beamcomp/race/vehiclespecs")
 -- name -> preferred car + preferred colour. Replaces the old built-in NAME_POOL and the runtime-writable,
 -- server-persisted custom pool. A mod-bundled data module, hand-edited in the repo, ships fixed.
 local drivers = require("beamcomp/race/ai_drivers")
+-- A custom track's straight stretches are laid out the way its driven line is (M.track_route).
+local customtrack = require("beamcomp/race/customtrack")
 
 local LOG_TAG = "beamcomp.ai"
 
@@ -703,7 +705,7 @@ local function resolve_waypoint_names(route)
     end
     local positions_complete = graph_nodes ~= nil
     for _, point in ipairs(route) do
-        -- A point that names its own road node (a custom track's road route, M.road_route) is that node: no snap,
+        -- A point that names its own road node (a custom track's road route, M.track_route) is that node: no snap,
         -- so none of the endpoint mix-ups described above.
         local ok, n1 = true, point.node
         if type(n1) ~= "string" or not (graph_nodes and graph_nodes[n1]) then
@@ -1141,13 +1143,17 @@ local function install_custom_race_map(nodes, closed)
     return true
 end
 
--- ===== the road route of a custom track (ADR-0069) ==============================================
+-- ===== the AI route of a custom track (ADR-0069 and its amendment 2026-12-05) ======================
 --
 -- A custom track is checkpoints only: no authored race line. Its "road network" route is built here, on the
--- owner (and on the issuer for the pre-flight check): every gate is snapped to the road it lies on, and each
--- gate is joined to the next by the shortest road path between them, closed back to the first gate on a loop.
--- The path's nodes become the route points the existing `snap` variant drives, each naming its own node so
--- nothing is snapped twice (resolve_waypoint_names). One namespace table: a single top-level local.
+-- owner (and on the issuer for the pre-flight check), one STRETCH at a time: from each gate to the next, and on
+-- a loop from the last back to the first. A stretch runs on the road when both of its gates lie on a road
+-- (snapped to the end of the gate's road ahead of it) and the shortest road path joins their nodes; else it runs
+-- straight from gate to gate, so the AI always have a route. When every stretch is on the road, the path's nodes
+-- become the route points the existing `snap` variant drives, each naming its own node so nothing is snapped
+-- twice (resolve_waypoint_names). With any straight stretch the route is one line for the `direct` variant (the
+-- race's own navgraph, which can leave the road): the road stretches along their nodes, the straight ones as a
+-- car driving straight from gate to gate would have recorded them. One namespace table: a single top-level local.
 local road = {}
 
 -- One drive target per this many metres of road. Dense navgraph nodes (5 to 30 m apart) would keep less armed
@@ -1158,6 +1164,9 @@ road.SPACING = 30.0
 
 -- How far beyond the road's own half-width a gate may stand and still count as on that road.
 road.REACH_MARGIN = 15.0
+
+-- How many straight stretches a sentence names before it counts the rest.
+road.NAMED_STRETCHES = 4
 
 -- How a gate is named in a sentence: "the start", "CP 3", "the finish".
 function road.label(gate)
@@ -1203,55 +1212,104 @@ local function node_distance(a, b)
     return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 
--- (public) A custom track's AI route over the map's roads. `gates` are the race's checkpoints in its direction
--- (CP0 first), `closed` whether the track is a loop. Returns the route points {pos, radius, node}, or nil plus one
--- sentence per gate off the roads and per pair of gates no road joins.
-function M.road_route(gates, closed)
+-- The map's road nodes, or nil plus why there are none.
+function road.graph()
     if type(map) ~= "table" or type(map.getPath) ~= "function" or type(map.getMap) ~= "function"
         or type(map.findClosestRoad) ~= "function" then
-        return nil, {"this game has no road network functions"}
+        return nil, "this game has no road network functions"
     end
     local ok, graph = pcall(map.getMap)
     local nodes = ok and type(graph) == "table" and graph.nodes or nil
     if type(nodes) ~= "table" or next(nodes) == nil then
-        return nil, {"this map has no road network"}
+        return nil, "this map has no road network"
     end
-    local stops, labels, problems = {}, {}, {}
-    for i, gate in ipairs(gates) do
-        local name, reason = road.node_of(gate, nodes)
-        labels[i] = road.label(gate)
-        stops[i] = name
-        if not name then
-            problems[#problems + 1] = labels[i] .. " " .. reason
+    return nodes
+end
+
+-- (public) The stretches of a custom track's route (see the header). `gates` are the race's checkpoints in its
+-- direction (CP0 first), `closed` whether the track is a loop. Returns {stretches, stops, nodes, closed, straight,
+-- problems}: stretches[k] = {from, to (indices into `gates`; a loop's last stretch ends on 1), path (the road node
+-- names from one gate's node to the next, a single name when the two share it; nil when the stretch runs
+-- straight)}, stops[i] the road node of gate i (nil off the roads), nodes the map's road nodes (nil without any),
+-- straight how many stretches run straight, problems one sentence per gate off the roads and per pair of gates no
+-- road joins, in the race's order.
+function M.track_stretches(gates, closed)
+    local nodes, missing = road.graph()
+    local stops, problems = {}, {}
+    if not nodes then
+        problems[1] = missing
+    else
+        for i, gate in ipairs(gates) do
+            local name, reason = road.node_of(gate, nodes)
+            stops[i] = name
+            if not name then
+                problems[#problems + 1] = road.label(gate) .. " " .. reason
+            end
         end
     end
-    if #problems > 0 or #stops == 0 then
-        return nil, #problems > 0 and problems or {"the track has no gates"}
-    end
-    if closed and #stops > 1 then
-        stops[#stops + 1] = stops[1]
-        labels[#labels + 1] = labels[1]
-    end
-
-    local path, is_gate_node = {stops[1]}, {true}
-    for i = 2, #stops do
-        local from, to = stops[i - 1], stops[i]
-        if from ~= to then
-            local path_ok, leg = pcall(map.getPath, from, to)
-            if not path_ok or type(leg) ~= "table" or #leg < 2 then
-                problems[#problems + 1] = "no road leads from " .. labels[i - 1] .. " to " .. labels[i]
+    local count = #gates
+    local stretches, straight = {}, 0
+    for k = 1, (closed and count > 1) and count or count - 1 do
+        local stretch = {from = k, to = k % count + 1}
+        local from, to = stops[stretch.from], stops[stretch.to]
+        if from and to and from == to then
+            stretch.path = {from}
+        elseif from and to then
+            local ok, leg = pcall(map.getPath, from, to)
+            if ok and type(leg) == "table" and #leg >= 2 then
+                stretch.path = leg
             else
-                for j = 2, #leg do
-                    path[#path + 1] = leg[j]
-                end
+                problems[#problems + 1] = "no road leads from " .. road.label(gates[stretch.from]) .. " to "
+                    .. road.label(gates[stretch.to])
             end
+        end
+        if not stretch.path then
+            straight = straight + 1
+        end
+        stretches[k] = stretch
+    end
+    return {stretches = stretches, stops = stops, nodes = nodes, closed = closed, straight = straight,
+        problems = problems}
+end
+
+-- (public) The straight stretches of `analysis` (M.track_stretches) in one phrase: "from CP 1 to CP 2 and from
+-- CP 2 to the finish", the first NAMED_STRETCHES by name and the rest counted ("and 3 more").
+function M.straight_names(gates, analysis)
+    local names = {}
+    for _, stretch in ipairs(analysis.stretches) do
+        if not stretch.path then
+            names[#names + 1] = "from " .. road.label(gates[stretch.from]) .. " to " .. road.label(gates[stretch.to])
+        end
+    end
+    local shown = {}
+    for i = 1, math.min(#names, road.NAMED_STRETCHES) do
+        shown[i] = names[i]
+    end
+    if #names > #shown then
+        shown[#shown + 1] = (#names - #shown) .. " more"
+    end
+    if #shown <= 1 then
+        return shown[1] or ""
+    end
+    return table.concat(shown, ", ", 1, #shown - 1) .. " and " .. shown[#shown]
+end
+
+-- (public) Whether this game can drive a route of our own (the `direct` variant installs one with map.reset).
+function M.own_route_map_available()
+    return type(map) == "table" and type(map.reset) == "function"
+end
+
+-- Every stretch on the road: the path's nodes as `snap` route points, one per SPACING metres, every gate's node
+-- kept (the route of part 1, unchanged).
+function road.snap_points(analysis)
+    local nodes = analysis.nodes
+    local path, is_gate_node = {analysis.stops[1]}, {true}
+    for _, stretch in ipairs(analysis.stretches) do
+        for i = 2, #stretch.path do
+            path[#path + 1] = stretch.path[i]
         end
         is_gate_node[#path] = true
     end
-    if #problems > 0 then
-        return nil, problems
-    end
-
     local points, since = {}, 0
     for i, name in ipairs(path) do
         local node = nodes[name]
@@ -1264,7 +1322,98 @@ function M.road_route(gates, closed)
             since = 0
         end
     end
-    return points, {}
+    return points
+end
+
+-- Whether `point` lies past `gate`'s plane, along the gate's own direction of travel.
+function road.past_gate(point, gate)
+    local normal = gate.normal
+    return normal ~= nil and (point.x - gate.pos.x) * normal.x + (point.y - gate.pos.y) * normal.y > 0
+end
+
+function road.gate_point(gate)
+    return {x = gate.pos.x, y = gate.pos.y, z = gate.pos.z, radius = customtrack.LINE_RADIUS}
+end
+
+-- One road stretch's piece of the mixed line: its path's nodes. Where it meets a straight stretch at a gate it
+-- starts (or ends) ON that gate, the leading nodes behind the gate's plane (the trailing ones past it) dropped, so the
+-- line passes through the gate and never doubles back to the node the road route snapped it to.
+function road.road_piece(gates, analysis, stretch, from_straight, to_straight)
+    local from_gate, to_gate = gates[stretch.from], gates[stretch.to]
+    local nodes = {}
+    for _, name in ipairs(stretch.path) do
+        local node = analysis.nodes[name]
+        nodes[#nodes + 1] = {x = node.pos.x, y = node.pos.y, z = node.pos.z, radius = node.radius}
+    end
+    local first, last = 1, #nodes
+    if from_straight then
+        while first <= last and not road.past_gate(nodes[first], from_gate) do
+            first = first + 1
+        end
+    end
+    if to_straight then
+        while last >= first and road.past_gate(nodes[last], to_gate) do
+            last = last - 1
+        end
+    end
+    local piece = {}
+    if from_straight then
+        piece[1] = road.gate_point(from_gate)
+    end
+    for i = first, last do
+        piece[#piece + 1] = nodes[i]
+    end
+    if to_straight then
+        piece[#piece + 1] = road.gate_point(to_gate)
+    end
+    return customtrack.thin_like_line(piece)
+end
+
+-- One straight stretch's piece: from gate to gate, as a driven line would run (customtrack.straight_line).
+function road.straight_piece(gates, stretch, ground)
+    local piece = customtrack.straight_line(gates[stretch.from].pos, gates[stretch.to].pos, ground)
+    for _, point in ipairs(piece) do
+        point.radius = customtrack.LINE_RADIUS
+    end
+    return piece
+end
+
+-- (public) The route of `analysis` (M.track_stretches) as AI route points and the variant that drives them. Every
+-- stretch on the road: the `snap` points of part 1, unchanged. Any straight stretch: one line for `direct`, the road
+-- stretches along their nodes and the straight ones from gate to gate, each piece thinned like a driven line, a loop
+-- ending on a repeat of its first point as every loop route does. `ground(x, y, z)` puts a straight stretch on the
+-- surface. Returns points, variant; nil without a stretch.
+function M.track_route(gates, analysis, ground)
+    local stretches = analysis.stretches
+    if #stretches == 0 then
+        return nil
+    end
+    if analysis.straight == 0 then
+        return road.snap_points(analysis), "snap"
+    end
+    local line = {}
+    for k, stretch in ipairs(stretches) do
+        local piece
+        if stretch.path then
+            local before = stretches[k - 1] or (analysis.closed and stretches[#stretches]) or nil
+            local after = stretches[k + 1] or (analysis.closed and stretches[1]) or nil
+            piece = road.road_piece(gates, analysis, stretch, before ~= nil and not before.path,
+                after ~= nil and not after.path)
+        else
+            piece = road.straight_piece(gates, stretch, ground)
+        end
+        for _, point in ipairs(piece) do
+            local last = line[#line]
+            if not (last and last.x == point.x and last.y == point.y and last.z == point.z) then
+                line[#line + 1] = point
+            end
+        end
+    end
+    local points = {}
+    for i, point in ipairs(line) do
+        points[i] = {pos = {x = point.x, y = point.y, z = point.z}, radius = point.radius}
+    end
+    return points, "direct"
 end
 
 -- Restore the real navgraph after a race that installed a custom race map (ADR-0036 Step-3b): map.reset()

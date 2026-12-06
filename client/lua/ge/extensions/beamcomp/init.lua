@@ -115,6 +115,11 @@ M.customtrack = require("beamcomp/race/customtrack")
 M.trackeditor = require("beamcomp/race/trackeditor")
 M.discovery = require("beamcomp/race/discovery")
 M.tracks = {}
+-- The track editor's mouse mode (ADR-0070): race/trackinput.lua is its engine side (the action map of its own, the
+-- filter group, the rays, the cursor), race/trackmouse.lua its picking and gestures (pure), M.tracks.mouse below the
+-- glue. Table fields for the same reason as the rest.
+M.trackinput = require("beamcomp/race/trackinput")
+M.trackmouse = require("beamcomp/race/trackmouse")
 
 -- ===== namespace tables (the 200-local ceiling, see the header) ==========================
 -- Each of these costs exactly ONE top-level local no matter how many functions it carries, which is
@@ -271,7 +276,7 @@ local DASH_REFRESH_SETTLE = 0.75
 -- beammp-client-mod-cache-stale). Bump when shipping a client-visible fix that needs an in-game re-test.
 -- A release build carries its version; a test build between releases appends what it adds
 -- (0.10.0-<item>-r1), so the log names the build being tested.
-local BUILD_MARKER = "0.10.0-trackeditor-r2/2026-12-04"
+local BUILD_MARKER = "0.10.0-trackmouse-r3/2026-12-05"
 
 -- Speed (m/s) at or below which a car counts as STOPPED. One number, deliberately shared by the only two
 -- questions in this mod that ask it, so the two can never drift apart (user decision 2026-09-03, "dann ist
@@ -1717,6 +1722,8 @@ local function begin_driving(plan, ai_laps)
             {store = M.state.ai_window, backLaps = back_laps})
         M.state.ai_custom_map = ai_route and ai_route.customMap or nil
         if ai_route then
+            -- A custom track's straight stretches (ADR-0069 amendment 2026-12-05), a display phrase the server appends.
+            ai_route.straight = M.state.race.aiStraight
             send_to_server("aiRouteNotice", ai_route)
         end
         local detections = {}
@@ -6217,28 +6224,36 @@ M.tracks.FETCH_WAIT = 2.5   -- seconds an action waits for a track's record
 M.tracks.KEY_REPEAT = 0.15  -- a second press of the same key within this is the same press (a stale listener)
 M.tracks.PUSH_EVERY = 0.5   -- seconds between panel pushes while the driven line is recorded
 
--- The three placement keys, registered with BeamMP's keybind API (MPKeybindsGE): proper actions under Options >
--- Controls > BeamMP that exist only while connected to a BeamComp server. No default key: any default collides
--- with somebody's binding. The controls window (/keys) lists them for race admins; BeamCompControls/bindings.js
--- carries the same three action names.
+-- The placement key, registered with BeamMP's keybind API (MPKeybindsGE): a proper action under Options > Controls >
+-- BeamMP that exists only while connected to a BeamComp server. No default key: any default collides with somebody's
+-- binding. The controls window (/keys) lists it for race admins; BeamCompTrackEditor/keys.js and
+-- BeamCompControls/bindings.js carry the same action name (ADR-0069 amendment 2026-12-05: one key, the course's order
+-- decides what a gate is).
 M.tracks.KEYS = {
-    {action = "beamcompTrackStart", what = "start", title = "BeamComp track: set start",
-        desc = "Track editor: puts the start line at your car."},
-    {action = "beamcompTrackCheckpoint", what = "checkpoint", title = "BeamComp track: checkpoint here",
-        desc = "Track editor: puts a checkpoint at your car."},
-    {action = "beamcompTrackFinish", what = "finish", title = "BeamComp track: set finish",
-        desc = "Track editor: puts the finish at your car."},
+    {action = "beamcompTrackPlace", what = "place", title = "BeamComp track: place gate",
+        desc = "Track editor: puts the next gate at your car."},
 }
 
 -- Every way out of the track editor, and what each does with a race-setup panel that stepped aside for it
--- (setup.step_aside). The whole answer in one place, like the grid editor's EXITS (race/gridcam.lua): a call site
--- only names itself through M.tracks.leave, and an exit missing here logs an error and leaves the panel closed.
+-- (setup.step_aside) and with the camera the mouse mode moved (gridcam's answers, ADR-0063). The whole answer in one
+-- place, like the grid editor's EXITS (race/gridcam.lua): a call site only names itself through M.tracks.leave, and an
+-- exit missing here logs an error, leaves the camera where it is and the panel closed.
 M.tracks.EXITS = {
-    close = setup.PANEL_BACK,        -- the editor's Close
-    -- A race start leaves an open race-setup panel standing, so a panel that stepped aside comes back for it.
-    race = setup.PANEL_BACK,
-    to_grid = "grid",                -- Build grid… and a grid editor opened over a clean session: it takes over
-    level = setup.PANEL_FORGET,      -- leaving the level ends the session
+    -- the editor's Close: the camera goes back to where it was before the mouse mode took it
+    close = {panel = setup.PANEL_BACK, camera = M.gridcam.RESTORE},
+    -- A race start leaves an open race-setup panel standing, so a panel that stepped aside comes back for it. An old
+    -- pose would fight the race placement, so a free camera goes into the car instead.
+    race = {panel = setup.PANEL_BACK, camera = M.gridcam.TO_VEHICLE},
+    -- Build grid… and a grid editor opened over a clean session: it takes over the panel, and jumps the camera itself
+    to_grid = {panel = "grid", camera = M.gridcam.RESTORE},
+    -- leaving the level ends the session; a pose on the old level means nothing on the next one
+    level = {panel = setup.PANEL_FORGET, camera = M.gridcam.DROP},
+}
+
+-- The mouse mode's own ways out, the editor staying open: what each does with the camera.
+M.tracks.MOUSE_EXITS = {
+    car = M.gridcam.TO_VEHICLE,      -- Place with: Car, back to the car
+    camera = M.gridcam.DROP,         -- the player or the game left the free camera (Shift+C, a local spawn, the big map)
 }
 
 M.tracks.list_waiters = {}   -- {fn, deadline}: answers waiting for the list of the map's tracks
@@ -6248,6 +6263,7 @@ M.tracks.keys_registered = 0
 M.tracks.key_pressed = {}    -- what -> os.clockhp() of its last press
 M.tracks.push_wait = 0
 M.tracks.last_result = nil   -- the server's answer to this client's last save or delete, for the panel
+M.tracks.seen_session = nil  -- the editor session the default mode last looked at (M.tracks.session_step)
 
 -- Ask the server for the current map's tracks. `target` names who asked, for the log line.
 function M.tracks.request_list(target)
@@ -6473,7 +6489,8 @@ function M.tracks.race_is_on()
 end
 
 -- Open the track editor (/trackui, the setup panel's New track… and Edit track…). `race_id` names a custom track to
--- load, nil keeps the session as it is. Refused during a race, with a line saying why.
+-- load, nil keeps the session as it is. Refused during a race, with a line saying why. An editor that was closed opens
+-- in the mouse mode (ADR-0070 amendment 2026-12-05): placing with the mouse is the default.
 function M.tracks.open(race_id)
     if M.tracks.race_is_on() then
         notice.say("The track editor opens between races only.", "warning")
@@ -6484,6 +6501,7 @@ function M.tracks.open(race_id)
         M.close_grid_editor("to_track")
     end
     setup.step_aside("track")
+    local was_open = M.state.track_editor_open
     M.state.track_editor_open = true
     M.uilayout.ensure_visible("beamCompTrackEditor")
     M.tracks.request_list("trackui")
@@ -6504,23 +6522,27 @@ function M.tracks.open(race_id)
         M.tracks.fetch(name, "editor")
     end
     log("I", M.tracks.LOG_TAG, "track editor opened" .. (name and (" on track '" .. name .. "'") or ""))
+    if not was_open then
+        M.tracks.mouse_on()
+    end
     M.tracks.push_state()
 end
 
--- The ONE way out of the editor: its session ends, its app goes, and M.tracks.EXITS says what a race-setup panel
--- that stepped aside for it does.
+-- The ONE way out of the editor: the mouse mode ends first (its keys, its blocks and its camera), the session ends,
+-- the app goes, and M.tracks.EXITS says what the camera and a race-setup panel that stepped aside for it do.
 function M.tracks.leave(exit)
+    local row = M.tracks.EXITS[exit]
+    if not row then
+        log("E", M.tracks.LOG_TAG, "track editor: unknown exit '" .. tostring(exit)
+            .. "', the camera stays where it is and a race-setup panel that stepped aside stays closed")
+        row = {panel = setup.PANEL_FORGET, camera = M.gridcam.DROP}
+    end
+    M.tracks.mouse_off(exit, row.camera)
     M.trackeditor.clear()
     M.state.track_editor_open = false
     M.uilayout.remove("beamCompTrackEditor")
     M.tracks.push_state()
-    local decision = M.tracks.EXITS[exit]
-    if not decision then
-        log("E", M.tracks.LOG_TAG, "track editor: unknown exit '" .. tostring(exit)
-            .. "', a race-setup panel that stepped aside stays closed")
-        decision = setup.PANEL_FORGET
-    end
-    setup.editor_left(decision, "track", exit)
+    setup.editor_left(row.panel, "track", exit)
 end
 
 -- A race starts: the editor goes, and with it unsaved changes, which the player is told.
@@ -6556,6 +6578,9 @@ function M.tracks.push_state()
     summary.open = M.state.track_editor_open
     summary.keys = M.tracks.keys_registered > 0
     summary.result = M.tracks.last_result
+    summary.mouse = M.tracks.mouse.on
+    summary.mouseKeys = M.tracks.mouse.keys
+    summary.aiVerdict = M.tracks.verdict.text
     guihooks.trigger("BeamCompTrackState", summary)
 end
 
@@ -6618,32 +6643,123 @@ end
 
 -- ----- the race (ADR-0069 decision 6) -------------------------------------------------------------------------
 
--- The AI route a custom race takes, and why: the driven line when it is asked for and exists, else the road
--- network between the gates, else the driven line as the fallback. `gates` are the race's checkpoints in its
--- direction, `loop` whether the track is a circuit, `requested` the race's AI route (nil = the track's own).
--- Returns {points, variant, note} or nil plus the reason there is none. One log line names the source.
-function M.tracks.route_choice(gates, loop, record, requested, direction, race_id, moment)
+-- How far above its straight height a straight stretch of an AI route looks for the surface (placement.ground_z's
+-- window, the grid's slope window): higher ground falls back to the terrain under it.
+M.tracks.ROUTE_GROUND_WINDOW = 3.0
+
+-- The surface under a straight stretch of an AI route (race/ai.lua M.track_route).
+function M.tracks.route_ground(x, y, z)
+    return placement.ground_z(x, y, z, M.tracks.ROUTE_GROUND_WINDOW)
+end
+
+-- How the AI of a custom race find their way, decided without building the route (ADR-0069 decision 6 and its
+-- amendment 2026-12-05): the driven line when it is asked for and exists; else the road network when it joins every
+-- gate; else the driven line when the track has one; else the road network where it reaches and straight from gate to
+-- gate where it does not. `gates` are the race's checkpoints in its direction, `loop` whether the route closes on its
+-- start, `requested` the race's AI route (nil = the track's own). Returns {source = "line" | "road" | "mixed",
+-- analysis, straight (the phrase naming the straight stretches), note (what the owner is told at the start)}, or nil
+-- plus the reason the AI have none.
+function M.tracks.route_decision(gates, loop, record, requested, direction)
     local wanted = requested or (record and record.aiRoute) or "road"
-    local line = M.customtrack.line_route(record, direction)
+    local has_line = M.customtrack.line_route(record, direction) ~= nil
+    if wanted == "line" and has_line then
+        return {source = "line"}
+    end
+    local analysis = ai.track_stretches(gates, loop)
+    if #analysis.stretches == 0 then
+        return nil, "the track has no two gates to drive between"
+    end
+    if analysis.straight == 0 then
+        return {source = "road", analysis = analysis,
+            note = wanted == "line" and "this track has no driven line, so they take the road network" or nil}
+    end
+    local straight = ai.straight_names(gates, analysis)
+    if has_line then
+        return {source = "line", analysis = analysis, straight = straight,
+            note = "no road joins every checkpoint, so they follow the driven line"}
+    end
+    if not ai.own_route_map_available() then
+        return nil, "the road network does not reach every gate, and this game cannot drive a route of our own (no "
+            .. "map.reset)"
+    end
+    local all_straight = analysis.straight == #analysis.stretches
+    if all_straight then
+        straight = "from gate to gate"
+    end
+    return {source = "mixed", analysis = analysis, straight = straight, all_straight = all_straight,
+        note = all_straight and "no road joins any two checkpoints, so they drive straight from gate to gate"
+            or ("no road joins every checkpoint, so they drive straight " .. straight)}
+end
+
+-- The decision in a phrase: "the driven line", "the road network all the way", "the road network, straight from CP 1
+-- to CP 2", "straight from gate to gate".
+function M.tracks.route_phrase(decision)
+    if decision.source == "line" then
+        return decision.straight and "the driven line, the road network does not reach every gate" or "the driven line"
+    end
+    if decision.source == "road" then
+        return "the road network all the way"
+    end
+    if decision.all_straight then
+        return "straight from gate to gate"
+    end
+    return "the road network, straight " .. decision.straight
+end
+
+-- The decision in one sentence, the one the track editor and the setup panel show before the start.
+function M.tracks.route_text(decision, reason)
+    if not decision then
+        return "AI: none, " .. tostring(reason) .. "."
+    end
+    return "AI: " .. M.tracks.route_phrase(decision) .. "."
+end
+
+-- The AI route a custom race takes (M.tracks.route_decision), built: {points, variant, note, straight} or nil plus the
+-- reason there is none. One log line names the source, and the straight stretches with why.
+function M.tracks.route_choice(gates, loop, record, requested, direction, race_id, moment)
     local tag = string.format("AI route for '%s' (%s)", tostring(race_id), moment)
-    if wanted == "line" and line then
-        log("I", M.tracks.LOG_TAG, string.format("%s: the driven line, as asked (%d points)", tag, #line))
-        return {points = line, variant = "direct"}
+    local decision, reason = M.tracks.route_decision(gates, loop, record, requested, direction)
+    if not decision then
+        log("W", M.tracks.LOG_TAG, tag .. ": none: " .. reason)
+        return nil, reason
     end
-    local road_points, problems = ai.road_route(gates, loop)
-    if road_points then
-        local note = wanted == "line" and "this track has no driven line, so they take the road network" or nil
-        log("I", M.tracks.LOG_TAG, string.format("%s: the road network (%d points)%s", tag, #road_points,
-            note and (", " .. note) or ""))
-        return {points = road_points, variant = "snap", note = note}
+    local why = decision.analysis and table.concat(decision.analysis.problems, "; ") or ""
+    if decision.source == "line" then
+        local line = M.customtrack.line_route(record, direction)
+        if not decision.analysis then
+            log("I", M.tracks.LOG_TAG, string.format("%s: the driven line, as asked (%d points)", tag, #line))
+        else
+            log("W", M.tracks.LOG_TAG, tag .. ": no road network route: " .. why)
+            log("I", M.tracks.LOG_TAG, string.format("%s: the driven line as the fallback (%d points)", tag, #line))
+        end
+        return {points = line, variant = "direct", note = decision.note}
     end
-    local why = table.concat(problems, "; ")
-    log("W", M.tracks.LOG_TAG, tag .. ": no road network route: " .. why)
-    if line then
-        log("I", M.tracks.LOG_TAG, string.format("%s: the driven line as the fallback (%d points)", tag, #line))
-        return {points = line, variant = "direct", note = "no road joins every checkpoint, so they follow the driven line"}
+    local points, variant = ai.track_route(gates, decision.analysis, M.tracks.route_ground)
+    if decision.source == "road" then
+        log("I", M.tracks.LOG_TAG, string.format("%s: the road network (%d points)%s", tag, #points,
+            decision.note and (", " .. decision.note) or ""))
+    else
+        log("I", M.tracks.LOG_TAG, string.format("%s: %s (%d points): %s", tag, M.tracks.route_phrase(decision),
+            #points, why))
     end
-    return nil, why .. ", and the track has no driven line"
+    return {points = points, variant = variant, note = decision.note, straight = decision.straight}
+end
+
+-- The gates a request for `record` races, in its direction, whether its route closes on the start, and the
+-- direction: what the pre-flight and the setup panel's AI route line decide from. A loop when the track is one or the
+-- race laps it (a forced circuit drives back to the start), exactly as M.tracks.route_ai decides it at the start. nil
+-- when the record cannot be raced.
+function M.tracks.route_gates(record, race_id, direction, mode)
+    local race = M.customtrack.build(record, race_id)
+    if not race then
+        return nil
+    end
+    direction = (direction == "reverse" and mode ~= "drag") and "reverse" or "forward"
+    local gates = race.checkpoints
+    if direction == "reverse" then
+        gates = checkpoints.reverse(gates, race.meta.closed)
+    end
+    return gates, race.meta.closed or mode == "circuit", direction
 end
 
 -- The issuer's pre-flight check (ADR-0019): the reason the AI this request asks for have no route, or nil.
@@ -6652,26 +6768,65 @@ function M.tracks.preflight_ai(payload, verdict)
         return nil
     end
     local record = M.customtrack.cached(verdict.raceId)
-    local race = record and M.customtrack.build(record, verdict.raceId)
-    if not race then
+    local gates, loop, direction = nil, nil, nil
+    if record then
+        gates, loop, direction = M.tracks.route_gates(record, verdict.raceId, payload.direction, payload.mode)
+    end
+    if not gates then
         return nil
     end
-    local direction = (payload.direction == "reverse" and payload.mode ~= "drag") and "reverse" or "forward"
-    local gates = race.checkpoints
-    if direction == "reverse" then
-        gates = checkpoints.reverse(gates, race.meta.closed)
-    end
-    -- A loop when the track is one or the race laps it (a forced circuit drives back to the start), exactly as
-    -- M.tracks.route_ai decides it at the start.
-    local loop = race.meta.closed or payload.mode == "circuit"
     local choice, reason = M.tracks.route_choice(gates, loop, record, payload.trackRoute, direction,
         verdict.raceId, "pre-flight")
     return not choice and reason or nil
 end
 
--- The owner attaches the AI route to a custom race (ADR-0069): the road network or the driven line, and the
--- variant that follows it (race/ai.lua resolve_params reads race.aiDefaults.route). Told when it differs from what
--- was asked.
+-- The track editor's AI route line (ADR-0069 amendment 2026-12-05): the decision for the session as it stands, in the
+-- forward direction, under the editor's AI route row. Recomputed only when the course or its settings changed (the
+-- session's signature), at most every VERDICT_EVERY seconds and never while a mouse press is held (a drag changes the
+-- course every frame). One log line when the sentence changes.
+M.tracks.VERDICT_EVERY = 1.0
+function M.tracks.verdict_state()
+    return {version = nil, session = nil, signature = nil, text = nil, at = -math.huge}
+end
+M.tracks.verdict = M.tracks.verdict_state()
+
+function M.tracks.verdict_step()
+    local editor = M.trackeditor.state
+    local verdict = M.tracks.verdict
+    if not M.state.track_editor_open or not editor.active then
+        if verdict.text or verdict.version then
+            M.tracks.verdict = M.tracks.verdict_state()
+        end
+        return
+    end
+    if (verdict.version == editor.version and verdict.session == editor.session) or M.tracks.mouse.gesture
+        or os.clockhp() - verdict.at < M.tracks.VERDICT_EVERY then
+        return
+    end
+    verdict.version, verdict.session = editor.version, editor.session
+    verdict.at = os.clockhp()
+    local inputs = M.trackeditor.route_inputs()
+    local signature = inputs and inputs.signature or ""
+    if signature == verdict.signature then
+        return
+    end
+    verdict.signature = signature
+    local text = nil
+    if inputs then
+        text = M.tracks.route_text(M.tracks.route_decision(inputs.gates, inputs.loop, inputs.record, nil, "forward"))
+    end
+    if text ~= verdict.text then
+        verdict.text = text
+        if text then
+            log("I", M.tracks.LOG_TAG, "track editor AI route: " .. text)
+        end
+        M.tracks.push_state()
+    end
+end
+
+-- The owner attaches the AI route to a custom race (ADR-0069): the road network, straight where it does not reach, or
+-- the driven line, and the variant that follows it (race/ai.lua resolve_params reads race.aiDefaults.route). Told when
+-- it differs from what was asked; the straight stretches ride the start's chat line (aiRouteNotice).
 function M.tracks.route_ai(payload, race)
     if not payload.propOwner or type(payload.aiSlots) ~= "table" or #payload.aiSlots == 0
         or not M.customtrack.is_custom_id(race.raceId) then
@@ -6690,6 +6845,7 @@ function M.tracks.route_ai(payload, race)
     end
     race.routePoints = choice.points
     race.aiDefaults = {route = choice.variant}
+    race.aiStraight = choice.straight
     if choice.note then
         notice.say("AI route: " .. choice.note .. ".", "info")
     end
@@ -6713,9 +6869,34 @@ function M.tracks.step_waiting()
     end
 end
 
--- Every frame: the waits, and the driven line while it is recorded.
+-- Mouse is the default (ADR-0070 amendment 2026-12-05): a session that starts with a track on it (a load, Edit track…'s
+-- record arriving) turns the mouse mode on, or, with the mode on, puts the camera over its start. Watched, never called
+-- by the loader, like the grid editor's session starts (race/gridcam.lua), so a way of loading added later is covered
+-- too. A session that starts empty (New) leaves the mode and the camera where they are: it starts where you are.
+function M.tracks.session_step()
+    local editor = M.trackeditor.state
+    if editor.session == M.tracks.seen_session then
+        return
+    end
+    M.tracks.seen_session = editor.session
+    if not M.state.track_editor_open or not editor.active or #editor.gates == 0 or M.tracks.race_is_on() then
+        return
+    end
+    if not M.tracks.mouse.on then
+        M.tracks.mouse_on()
+        return
+    end
+    local target, forward, what = M.tracks.mouse_target()
+    M.gridcam.to_point(target, forward, "track loaded", what, M.tracks.LOG_TAG)
+end
+
+-- Every frame: the waits, the default mode, the mouse mode, the AI route line, and the driven line while it is
+-- recorded.
 function M.tracks.step(dt)
     M.tracks.step_waiting()
+    M.tracks.session_step()
+    M.tracks.mouse_step(dt)
+    M.tracks.verdict_step()
     local editor = M.trackeditor.state
     if not editor.active or not editor.recording or M.state.race then
         return
@@ -6737,14 +6918,29 @@ function M.tracks.step(dt)
     end
 end
 
--- Every frame while a session runs: the gates, their numbers and the driven line, immediate-mode.
+-- Every frame while a session runs or the mouse mode is on: the gates, their numbers and the driven line, and in the
+-- mouse mode the lines between the gates, the grab handles, what the cursor would grab and the crosshair,
+-- immediate-mode. The driven line is drawn around the car, in the mouse mode around the camera.
 function M.tracks.draw()
-    if not M.trackeditor.state.active then
+    local mouse = M.tracks.mouse
+    if not M.trackeditor.state.active and not mouse.on then
         return
     end
-    local veh = vehicles.resolve_own_car(M.state.current_vehicle_id)
-    local near = veh and veh:getPosition() or nil
-    local items = M.trackeditor.draw_list(near and {x = near.x, y = near.y, z = near.z} or nil)
+    local near
+    if mouse.on and mouse.camera then
+        near = mouse.camera.pos
+    else
+        local veh = vehicles.resolve_own_car(M.state.current_vehicle_id)
+        local position = veh and veh:getPosition() or nil
+        near = position and {x = position.x, y = position.y, z = position.z} or nil
+    end
+    M.tracks.draw_items(M.trackeditor.draw_list(near, mouse.on))
+    if mouse.on then
+        M.tracks.draw_items(M.tracks.mouse_items())
+    end
+end
+
+function M.tracks.draw_items(items)
     for _, cylinder in ipairs(items.cylinders) do
         local a, b, c = cylinder.a, cylinder.b, cylinder.color
         debugDrawer:drawCylinder(vec3(a.x, a.y, a.z), vec3(b.x, b.y, b.z), cylinder.radius, ColorF(c.r, c.g, c.b, c.a))
@@ -6758,7 +6954,7 @@ end
 
 -- ----- the keys -----------------------------------------------------------------------------------------------
 
--- Register the three placement keys with BeamMP (probed: without its keybind API the panel buttons remain). The
+-- Register the placement key with BeamMP (probed: without its keybind API the panel button remains). The
 -- listener looks the extension up when the key is pressed, so a GE Lua reload never leaves it calling old code, and
 -- runs it guarded: it is called from BeamMP's key dispatch, which an error of ours must not cut short.
 function M.tracks.register_keys()
@@ -6800,6 +6996,508 @@ function M.tracks.unregister_keys()
         pcall(api.removeAction, key.action)
     end
 end
+
+-- ----- the mouse mode (ADR-0070) ------------------------------------------------------------------------------
+-- Place with: Mouse flies the game's own free camera over the map; it is the default whenever the editor opens or a
+-- track is loaded (M.tracks.session_step), and Place with: Car ends it. A left click on the ground sets a gate after
+-- the last (the first is the start, on a sprint the newest is the finish), and holding while moving the mouse turns it
+-- (left, right) and sets its width (up, down); a click picks a gate, a drag moves it, a drag on a post of the selected
+-- gate turns and widens it, a click on the line between two gates inserts one there. Delete, Ctrl+Z and Enter (place at
+-- the crosshair) act only in the mode. race/trackinput.lua brings the click and the keys (an action map of our own,
+-- pushed only now) and reads the world, race/trackmouse.lua decides what a press picks and what its motion does,
+-- race/trackeditor.lua keeps the course and its undo steps. Every way out of the editor ends the mode first
+-- (M.tracks.leave), its own ways out are M.tracks.MOUSE_EXITS, and the camera keeps gridcam's one memory per visit
+-- (ADR-0063).
+
+M.tracks.MOUSE_CAMERA_GRACE = 0.5          -- seconds after the start before a missing free camera ends the mode
+M.tracks.MOUSE_CAMERA_FRAMES = 3           -- frames in a row without the free camera that end it
+M.tracks.MOUSE_MISSED_RELEASE_FRAMES = 3   -- frames in a row ImGui reads the button up, once it read it down
+M.tracks.MOUSE_LINE_EVERY = 0.25           -- seconds between two press lines in the log
+M.tracks.MOUSE_UI_LINE_EVERY = 10.0        -- seconds between two lines about presses that reached the mode over the UI
+M.tracks.MOUSE_PUSH_EVERY = 0.1            -- seconds between panel pushes while a hold or a drag changes a gate
+
+-- The mode's state, rebuilt by every start and end. `keys`: the click and the keys reach us (the map was pushed).
+function M.tracks.mouse_state(on)
+    return {on = on == true, gesture = nil, hover = nil, camera = nil, crosshair = nil, session = nil,
+        entered = 0, not_free = 0, keys = true, presses = 0, unlogged = 0, last_line = -math.huge, push_wait = 0,
+        ui_presses = 0, ui_line_at = -math.huge}
+end
+M.tracks.mouse = M.tracks.mouse_state(false)
+
+-- What the engine says about the mouse, for the press lines: locked by a camera rotation, the cursor shown.
+M.tracks.cursor = {locked = nil, shown = nil}
+
+function M.onMouseLocked(locked)
+    M.tracks.cursor.locked = locked == true
+end
+
+function M.onCursorVisibilityChanged(visible)
+    M.tracks.cursor.shown = visible == true
+end
+
+-- Where the camera goes when the mode starts: above the selected gate, else above the car, else nowhere (the free
+-- camera starts where the view is). Returns the target {x, y, z}, its horizontal heading vector, its name.
+function M.tracks.mouse_target()
+    local position = M.trackeditor.state.active and M.trackeditor.selected_position() or nil
+    if position then
+        local entry = M.trackeditor.course_poses()[position]
+        return entry.pose, M.customtrack.heading_vector(entry.pose.h), entry.label
+    end
+    local car = M.tracks.car_pose()
+    if car then
+        return car, M.customtrack.heading_vector(car.h), "the car"
+    end
+    return nil, nil, "nothing"
+end
+
+-- The mode starts: the free camera over the target (gridcam remembers the camera on the first jump of the visit), the
+-- map pushed, the node grabber and the vehicle triggers blocked, and one line naming every source.
+function M.tracks.mouse_on()
+    if M.tracks.race_is_on() then
+        notice.say("The track editor works between races only.", "warning")
+        return
+    end
+    if not M.state.track_editor_open then
+        log("I", M.tracks.LOG_TAG, "mouse mode not started: the track editor is not open")
+        return
+    end
+    local target, forward, what = M.tracks.mouse_target()
+    local moved, why = M.gridcam.to_point(target, forward, "free camera on", what, M.tracks.LOG_TAG)
+    if not moved then
+        notice.say("The free camera cannot start: " .. tostring(why) .. ".", "warning")
+        return
+    end
+    local report = M.trackinput.engage()
+    local mouse = M.tracks.mouse_state(true)
+    mouse.entered = os.clockhp()
+    mouse.keys = report.push.ok
+    mouse.session = M.trackeditor.state.session
+    M.tracks.mouse = mouse
+    local clause, healthy = M.trackinput.describe(report)
+    local _, _, cursor_source = M.trackinput.cursor_xy()
+    local cursor = cursor_source == "none" and "the ray's angles (no Canvas cursor call)" or cursor_source
+    local ui = M.trackinput.ui_has_mouse() == nil and "cannot be told (no getCEFFocusMouse)"
+        or "is told by getCEFFocusMouse"
+    log(healthy and "I" or "W", M.tracks.LOG_TAG, string.format("mouse mode on: %s; cursor from %s; a press over the "
+        .. "UI %s", clause, cursor, ui))
+    M.tracks.push_state()
+end
+
+-- The mode ends by `exit`, the camera answered as `answer` says: a press in progress is put back, the map is popped
+-- and the blocks are released, then gridcam answers the camera (nothing happens to it without a memory).
+-- Every way out of the editor calls this, so it is safe with the mode off.
+function M.tracks.mouse_off(exit, answer)
+    local was_on = M.tracks.mouse.on
+    if M.tracks.mouse.gesture then
+        M.tracks.mouse_finish("cancelled (" .. exit .. ")")
+    end
+    if was_on or M.trackinput.state.pushed or M.trackinput.state.blocked then
+        M.trackinput.release()
+    end
+    M.tracks.mouse = M.tracks.mouse_state(false)
+    M.gridcam.answer(answer, exit, M.tracks.LOG_TAG)
+    if was_on then
+        log("I", M.tracks.LOG_TAG, "mouse mode off (" .. exit .. "): action map popped, node grabber and vehicle "
+            .. "triggers given back")
+        M.tracks.push_state()
+    end
+end
+
+-- The free camera went away (Shift+C, a local spawn, the big map): the mode ends and the camera stays where the
+-- player or the game put it. A short grace after the start lets the switch settle, then three frames in a row decide.
+-- Returns whether the mode ended.
+function M.tracks.mouse_camera_gone()
+    local mouse = M.tracks.mouse
+    if os.clockhp() - mouse.entered < M.tracks.MOUSE_CAMERA_GRACE or M.trackinput.is_free_camera() ~= false then
+        mouse.not_free = 0
+        return false
+    end
+    mouse.not_free = mouse.not_free + 1
+    if mouse.not_free < M.tracks.MOUSE_CAMERA_FRAMES then
+        return false
+    end
+    log("I", M.tracks.LOG_TAG, "mouse mode: the free camera was left, so the mode ends")
+    M.tracks.mouse_off("camera", M.tracks.MOUSE_EXITS.camera)
+    return true
+end
+
+-- The cursor this frame: its ray, its point on the ground (or why there is none), and its screen position with the
+-- call that read it.
+function M.tracks.mouse_cursor()
+    local ray, why = M.trackinput.cursor_ray()
+    if not ray then
+        return {why = why}
+    end
+    local ground, ground_why = M.trackinput.ground_point(ray)
+    local x, y, source = M.trackinput.cursor_xy()
+    return {ray = ray, ground = ground, why = ground_why, xy = x and {x = x, y = y} or nil, xy_source = source}
+end
+
+-- What a press would pick, in the picking order (race/trackmouse.lua).
+function M.tracks.mouse_pick(cursor, course, closed)
+    return M.trackmouse.pick(cursor.ray, cursor.ground, course, M.trackeditor.selected_position(), closed)
+end
+
+-- What a press now would pick, with the name the world shows beside it; nil without a session, with the cursor over the
+-- window or over nothing.
+function M.tracks.mouse_hover(cursor)
+    local editor = M.trackeditor.state
+    if not editor.active or not cursor.ray or M.trackinput.ui_has_mouse() then
+        return nil
+    end
+    local course = M.trackeditor.course_poses()
+    local closed = editor.kind == "circuit"
+    local pick = M.tracks.mouse_pick(cursor, course, closed)
+    if pick.kind == "none" then
+        return nil
+    end
+    local slot = nil
+    if pick.kind == "ground" or pick.kind == "line" then
+        slot = M.trackmouse.slot(pick, course, closed)
+    end
+    return {pick = pick, course = course, label = M.trackmouse.hover_label(pick, slot, course)}
+end
+
+-- Every frame (M.tracks.step); one boolean read while the mode is off.
+function M.tracks.mouse_step(dt)
+    local mouse = M.tracks.mouse
+    if not mouse.on or M.tracks.mouse_camera_gone() then
+        return
+    end
+    local editor = M.trackeditor.state
+    if editor.session ~= mouse.session or (mouse.gesture and not editor.active) then
+        -- Another session (New, Load) or none: a press in progress belonged to the old one.
+        mouse.session = editor.session
+        if mouse.gesture then
+            M.tracks.mouse_finish("cancelled (the track changed)")
+        end
+        M.tracks.push_state()
+    end
+    mouse.camera = M.trackinput.camera()
+    mouse.crosshair = mouse.camera and M.trackinput.ground_point(mouse.camera) or nil
+    local cursor = M.tracks.mouse_cursor()
+    if mouse.gesture then
+        mouse.hover = nil
+        M.tracks.mouse_follow(mouse.gesture, cursor, dt)
+    else
+        mouse.hover = M.tracks.mouse_hover(cursor)
+    end
+end
+
+-- A new gate where `pick` says ("ground" or "line"), with the start value: the heading from the gate before it, or the
+-- camera's horizontal look `look`; the width of the next gates; GATE_LIFT above the surface. Inside begin_edit, so a
+-- hold that follows joins its undo step; the caller commits or cancels. Returns {position, start, label}, or nil plus
+-- why not.
+function M.tracks.mouse_new_gate(pick, look)
+    local editor = M.trackeditor.state
+    local course = M.trackeditor.course_poses()
+    local slot = M.trackmouse.slot(pick, course, editor.kind == "circuit")
+    local point = pick.point
+    local surface = point.z
+    if pick.kind == "line" and not pick.on_ground then
+        surface = placement.ground_z(point.x, point.y, point.z, M.trackinput.GROUND_WINDOW) or point.z
+    end
+    local heading = M.trackmouse.start_heading(slot.previous and slot.previous.pose, point, look)
+    local label = (pick.kind == "line" and "insert " or "place ") .. slot.name
+    local lift = M.trackmouse.GATE_LIFT
+    M.trackeditor.begin_edit(label)
+    local ok, position = M.trackeditor.place_at({x = point.x, y = point.y, z = surface + lift, h = heading,
+        w = editor.width, lift = lift}, slot.position)
+    if not ok then
+        M.trackeditor.cancel_edit()
+        return nil, position
+    end
+    return {position = position, start = {h = heading, w = editor.width}, label = label}
+end
+
+-- What a press picked, in words for its log line.
+function M.tracks.mouse_picked(pick, course)
+    if pick.kind == "post" then
+        return pick.side .. " post of " .. course[pick.position].label
+    end
+    if pick.kind == "gate" then
+        return "gate " .. course[pick.position].label
+    end
+    if pick.kind == "line" then
+        return "the line from " .. course[pick.from].label .. " to " .. course[pick.to].label
+    end
+    return "free ground"
+end
+
+-- The left button went down in the world (M.track_mouse_button). A press over the window, in a menu or on nothing
+-- changes nothing; a press on a gate selects it, on a post of the selected gate grabs the post, anywhere else places a
+-- gate with its start value. What follows, a click, a hold or a drag, is decided as the mouse moves (mouse_follow).
+function M.tracks.mouse_press()
+    local mouse = M.tracks.mouse
+    if not mouse.on then
+        log("I", M.tracks.LOG_TAG, "a mouse press arrived with the mouse mode off: ignored")
+        return
+    end
+    if mouse.gesture then
+        M.tracks.mouse_finish("missed release, ended by the next press")
+    end
+    mouse.presses = mouse.presses + 1
+    local number = mouse.presses
+    if M.trackinput.ui_has_mouse() then
+        M.tracks.mouse_ui_press(number)
+        return
+    end
+    if M.trackinput.menu_open() then
+        M.tracks.mouse_line(string.format("mouse press %d: a menu holds the input, ignored", number))
+        return
+    end
+    if not M.tracks.can_edit() then
+        return
+    end
+    local cursor = M.tracks.mouse_cursor()
+    if not cursor.ray then
+        M.tracks.mouse_line(string.format("mouse press %d: no cursor ray (%s)", number, tostring(cursor.why)), "W")
+        return
+    end
+    local editor = M.trackeditor.state
+    local course = M.trackeditor.course_poses()
+    local pick = M.tracks.mouse_pick(cursor, course, editor.kind == "circuit")
+    if pick.kind == "none" then
+        M.tracks.mouse_line(string.format("mouse press %d: nothing under the cursor (%s)", number,
+            tostring(cursor.why)))
+        return
+    end
+    local gesture = {number = number, picked = M.tracks.mouse_picked(pick, course), at = cursor.ground
+        or pick.point, xy0 = cursor.xy, xy_source = cursor.xy_source, dir0 = cursor.ray.dir, moved = 0,
+        active = false, saw_down = false, up_frames = 0}
+    if pick.kind == "gate" or pick.kind == "post" then
+        local entry = course[pick.position]
+        gesture.kind = pick.kind
+        gesture.position = pick.position
+        gesture.name = M.trackeditor.step_name(entry)
+        if pick.kind == "gate" then
+            M.trackeditor.select(pick.position)
+            gesture.offset = M.trackmouse.grab_offset(entry.pose, cursor.ground)
+        else
+            gesture.side = pick.side
+            gesture.center = entry.pose
+        end
+    else
+        local placed, why = M.tracks.mouse_new_gate(pick, mouse.camera and mouse.camera.dir or cursor.ray.dir)
+        if not placed then
+            notice.say(tostring(why), "warning")
+            M.tracks.mouse_line(string.format("mouse press %d: %s refused: %s", number, gesture.picked, tostring(why)))
+            return
+        end
+        gesture.kind = "place"
+        gesture.position = placed.position
+        gesture.start = placed.start
+        gesture.label = placed.label
+    end
+    mouse.gesture = gesture
+    mouse.hover = nil
+    M.tracks.push_state()
+end
+
+-- A press reached the mode while the UI had the mouse. The map is pushed below the UI, so none should: the UI takes a
+-- press over itself first. It changes nothing, and it is the proof line of the next test: the first at once, then at
+-- most one line every MOUSE_UI_LINE_EVERY seconds, with the count of the mode so far.
+function M.tracks.mouse_ui_press(number)
+    local mouse = M.tracks.mouse
+    mouse.ui_presses = mouse.ui_presses + 1
+    local now = os.clockhp()
+    if now - mouse.ui_line_at < M.tracks.MOUSE_UI_LINE_EVERY then
+        return
+    end
+    mouse.ui_line_at = now
+    log("W", M.tracks.LOG_TAG, string.format("mouse press %d reached the mouse mode over the UI (%d so far this mode): "
+        .. "ignored, nothing placed. The UI should have taken it, so the action map still comes before the UI", number,
+        mouse.ui_presses))
+end
+
+-- ImGui's reading of the left button, the net for a release that never arrived (it ended over the window, say): once
+-- it has read the button down during this press, three frames in a row up end the press. Never used to start one.
+-- Returns whether it ended the press.
+function M.tracks.mouse_release_missed(gesture)
+    local down = M.trackinput.button_down()
+    if down then
+        gesture.saw_down = true
+        gesture.up_frames = 0
+        return false
+    end
+    if down == nil or not gesture.saw_down then
+        return false
+    end
+    gesture.up_frames = gesture.up_frames + 1
+    if gesture.up_frames < M.tracks.MOUSE_MISSED_RELEASE_FRAMES then
+        return false
+    end
+    M.tracks.mouse_finish("missed release, ended by the mouse button state")
+    return true
+end
+
+-- A held press follows the mouse: a new gate turns (right) and widens (up), a gate moves, a post turns and widens its
+-- gate. Until the motion passes the drag threshold the press is a click, and nothing but the press itself changed.
+function M.tracks.mouse_follow(gesture, cursor, dt)
+    if M.tracks.mouse_release_missed(gesture) or not cursor.ray then
+        return
+    end
+    -- A press measured in screen pixels stays in pixels: a frame without a cursor position is skipped, never measured
+    -- in the ray's angles against a pixel start.
+    local xy
+    if gesture.xy0 then
+        xy = cursor.xy
+    else
+        xy = M.trackmouse.virtual_xy(cursor.ray.dir, gesture.dir0)
+    end
+    if not xy then
+        return
+    end
+    local dx, dy, past = M.trackmouse.motion(gesture.xy0 or {x = 0, y = 0}, xy)
+    gesture.moved = math.max(gesture.moved, math.sqrt(dx * dx + dy * dy))
+    if not gesture.active then
+        if not past then
+            return
+        end
+        gesture.active = true
+        if gesture.kind == "gate" then
+            M.trackeditor.begin_edit("move " .. gesture.name)
+        elseif gesture.kind == "post" then
+            M.trackeditor.begin_edit("turn and width of " .. gesture.name)
+        end
+    end
+    if gesture.kind == "place" then
+        M.trackeditor.shape_gate(gesture.position, M.trackmouse.hold_shape(gesture.start, dx, dy))
+    elseif cursor.ground and gesture.kind == "gate" then
+        M.trackeditor.move_gate(gesture.position, cursor.ground.x + gesture.offset.x,
+            cursor.ground.y + gesture.offset.y)
+    elseif cursor.ground and gesture.kind == "post" then
+        local heading, width = M.trackmouse.post_shape(gesture.center, gesture.side, cursor.ground)
+        if heading then
+            M.trackeditor.shape_gate(gesture.position, heading, width)
+        end
+    end
+    M.tracks.mouse_push_soon(dt)
+end
+
+function M.tracks.mouse_release()
+    if M.tracks.mouse.gesture then
+        M.tracks.mouse_finish("released")
+    end
+end
+
+-- What a press ended as, for its log line.
+function M.tracks.mouse_outcome(gesture, cancelled)
+    local entry = M.trackeditor.course_poses()[gesture.position]
+    if cancelled then
+        return (gesture.kind == "place" and (gesture.label .. " taken back")) or (gesture.active and "put back")
+            or "nothing changed"
+    end
+    if not entry then
+        return "nothing changed"
+    end
+    local pose = entry.pose
+    if gesture.kind == "place" then
+        return string.format("%s: %s at heading %.0f, %.1f m wide", gesture.label, entry.label, pose.h, pose.w)
+    end
+    if gesture.active and gesture.kind == "gate" then
+        return string.format("moved %s to (%.1f, %.1f, %.1f)", entry.label, pose.x, pose.y, pose.z)
+    end
+    if gesture.active then
+        return string.format("%s turned to heading %.0f, %.1f m wide", entry.label, pose.h, pose.w)
+    end
+    return gesture.kind == "gate" and ("selected " .. entry.label) or "nothing changed"
+end
+
+-- The press ends, `how` ("released", "missed release, ...", "cancelled (...)"). A change it made becomes one undo step,
+-- or is put back when cancelled; a press that never moved is a click (a gate selected, or one placed with its start
+-- value). One line says what happened.
+function M.tracks.mouse_finish(how)
+    local mouse = M.tracks.mouse
+    local gesture = mouse.gesture
+    mouse.gesture = nil
+    if not gesture then
+        return
+    end
+    local cancelled = how:find("^cancelled") ~= nil
+    if gesture.kind == "place" or gesture.active then
+        if cancelled then
+            M.trackeditor.cancel_edit()
+        else
+            M.trackeditor.commit_edit()
+        end
+    end
+    local ending = gesture.kind == "place" and (gesture.active and "hold" or "click")
+        or (gesture.active and "drag" or "click")
+    local at = gesture.at and string.format("(%.1f, %.1f, %.1f)", gesture.at.x, gesture.at.y, gesture.at.z)
+        or "no ground point"
+    local cursor = gesture.xy0 and string.format("(%.0f, %.0f) via %s", gesture.xy0.x, gesture.xy0.y, gesture.xy_source)
+        or "from the ray's angles"
+    local locked = M.tracks.cursor.locked
+    local shown = M.tracks.cursor.shown
+    M.tracks.mouse_line(string.format("mouse press %d: %s at %s, cursor %s -> %s (%s), moved %.0f px: %s "
+        .. "[mouse %s, cursor %s]", gesture.number, gesture.picked, at, cursor, ending, how, gesture.moved,
+        M.tracks.mouse_outcome(gesture, cancelled), locked == nil and "lock unknown" or (locked and "locked" or "free"),
+        shown == nil and "unknown" or (shown and "shown" or "hidden")))
+    M.tracks.push_state()
+end
+
+-- One press line, at most every MOUSE_LINE_EVERY seconds (the client log goes blind after about 15k lines); the lines
+-- skipped are counted into the next one.
+function M.tracks.mouse_line(text, level)
+    local mouse = M.tracks.mouse
+    local now = os.clockhp()
+    if now - mouse.last_line < M.tracks.MOUSE_LINE_EVERY then
+        mouse.unlogged = mouse.unlogged + 1
+        return
+    end
+    if mouse.unlogged > 0 then
+        text = string.format("%s (%d press line(s) before it not logged)", text, mouse.unlogged)
+        mouse.unlogged = 0
+    end
+    mouse.last_line = now
+    log(level or "I", M.tracks.LOG_TAG, text)
+end
+
+-- The panel follows a hold or a drag, but not every frame.
+function M.tracks.mouse_push_soon(dt)
+    local mouse = M.tracks.mouse
+    mouse.push_wait = mouse.push_wait - (dt or 0)
+    if mouse.push_wait <= 0 then
+        mouse.push_wait = M.tracks.MOUSE_PUSH_EVERY
+        M.tracks.push_state()
+    end
+end
+
+-- What the world shows for the mode beyond the course: the crosshair, what a press would grab, the gate under a hold
+-- or a drag with its width and heading.
+function M.tracks.mouse_items()
+    local mouse = M.tracks.mouse
+    local items = {cylinders = {}, texts = {}}
+    if mouse.camera then
+        M.trackmouse.crosshair_items(mouse.camera, mouse.crosshair, items)
+    end
+    if mouse.hover then
+        M.trackmouse.hover_items(mouse.hover.pick, mouse.hover.course, mouse.hover.label, mouse.camera, items)
+    end
+    local gesture = mouse.gesture
+    if gesture and (gesture.kind == "place" or gesture.active) then
+        local entry = M.trackeditor.course_poses()[gesture.position]
+        if entry then
+            M.trackmouse.gesture_label(entry, items)
+        end
+    end
+    return items
+end
+
+-- The mode's keys, by the name their action passes: each acts only in the mode, never while a menu holds the input or
+-- the mouse button is held, and a repeat within KEY_REPEAT is the same press.
+M.tracks.MOUSE_KEY_ACTIONS = {
+    delete = function()
+        M.track_delete_gate()
+    end,
+    undo = function()
+        M.track_undo()
+    end,
+    crosshair = function()
+        M.track_crosshair()
+    end,
+}
 
 -- Leaving the level: the session, the editor and every record fetched for the old map go.
 function M.tracks.leave_level()
@@ -6853,8 +7551,8 @@ function M.track_clear()
     M.tracks.push_state()
 end
 
--- A key (MPKeybindsGE) or a panel button placed the start, a checkpoint or the finish at the car.
-function M.track_place(what)
+-- The placement key (MPKeybindsGE) or the panel's Place gate put the next gate at the car.
+function M.track_place()
     if not M.tracks.can_edit() then
         return
     end
@@ -6863,7 +7561,7 @@ function M.track_place(what)
         notice.say("Get in a car to place the track.", "warning")
         return
     end
-    local ok, placed = M.trackeditor.place(what, pose)
+    local ok, placed = M.trackeditor.place(pose)
     if ok then
         log("I", M.tracks.LOG_TAG, string.format("%s placed at (%.1f, %.1f, %.1f), heading %.0f, width %.1f m",
             placed, pose.x, pose.y, pose.z, pose.h, M.trackeditor.state.width))
@@ -6871,7 +7569,7 @@ function M.track_place(what)
     M.tracks.answer(ok, placed)
 end
 
--- A placement key was pressed. It acts only while a session is open; a repeat within KEY_REPEAT is the same press.
+-- The placement key was pressed. It acts only while a session is open; a repeat within KEY_REPEAT is the same press.
 function M.track_key(what)
     local now = os.clockhp()
     if now - (M.tracks.key_pressed[what] or -math.huge) < M.tracks.KEY_REPEAT then
@@ -6882,7 +7580,7 @@ function M.track_key(what)
         log("I", M.tracks.LOG_TAG, "track editor key '" .. tostring(what) .. "' pressed with no track being edited")
         return
     end
-    M.track_place(what)
+    M.track_place()
 end
 
 function M.track_select(position)
@@ -6927,10 +7625,144 @@ function M.track_meta(field, value)
     end
 end
 
+-- The panel's Undo: the newest change to the course goes back. With nothing left it says so in the log only, the
+-- button is greyed out then anyway.
+function M.track_undo()
+    if not M.tracks.can_edit() then
+        return
+    end
+    local ok, result = M.trackeditor.undo()
+    if ok then
+        log("I", M.tracks.LOG_TAG, string.format("undone: %s (%d step(s) left)", result, #M.trackeditor.state.undo))
+    else
+        log("I", M.tracks.LOG_TAG, "nothing undone: " .. tostring(result))
+    end
+    M.tracks.push_state()
+end
+
+-- The panel's Place with switch: "mouse" starts the mouse mode, "car" ends it with the camera back in the car. The way
+-- that already stands is left as it is, so a press on the lit button changes nothing; the push answers either way.
+function M.track_place_with(mode)
+    if mode == "mouse" then
+        if not M.tracks.mouse.on then
+            M.tracks.mouse_on()
+        end
+    elseif mode == "car" then
+        if M.tracks.mouse.on then
+            M.tracks.mouse_off("car", M.tracks.MOUSE_EXITS.car)
+        end
+    else
+        log("W", M.tracks.LOG_TAG, "place with '" .. tostring(mode) .. "': no such way of placing")
+    end
+    M.tracks.push_state()
+end
+
+-- Place at the crosshair (the panel's button and Enter): a new gate where the screen centre meets the ground, with the
+-- start value. The path that works whatever becomes of the click.
+function M.track_crosshair()
+    if not M.tracks.can_edit() then
+        return
+    end
+    if not M.tracks.mouse.on then
+        notice.say("Choose Place with: Mouse first.", "warning")
+        return
+    end
+    local camera = M.trackinput.camera()
+    local point = camera and M.trackinput.ground_point(camera)
+    if not point then
+        notice.say("Nothing under the crosshair.", "warning")
+        log("I", M.tracks.LOG_TAG, "place at the crosshair: nothing under the screen centre")
+        return
+    end
+    local placed, why = M.tracks.mouse_new_gate({kind = "ground", point = point}, camera.dir)
+    if not placed then
+        notice.say(tostring(why), "warning")
+        return
+    end
+    M.trackeditor.commit_edit()
+    local pose = M.trackeditor.course_poses()[placed.position].pose
+    log("I", M.tracks.LOG_TAG, string.format("place at the crosshair: %s at (%.1f, %.1f, %.1f), heading %.0f, "
+        .. "%.1f m wide", placed.label, pose.x, pose.y, pose.z, pose.h, pose.w))
+    M.tracks.push_state()
+end
+
+-- The mode's left button (the action's onChange, BeamCompTrackMouse): 1 down, 0 up.
+function M.track_mouse_button(value)
+    if (tonumber(value) or 0) ~= 0 then
+        M.tracks.mouse_press()
+    else
+        M.tracks.mouse_release()
+    end
+end
+
+-- The mode's Delete, Ctrl+Z and Enter (the actions' onDown, BeamCompTrackMouse), by the name the action passes.
+function M.track_mouse_key(what)
+    local action = M.tracks.MOUSE_KEY_ACTIONS[what]
+    if not action then
+        log("W", M.tracks.LOG_TAG, "mouse mode key '" .. tostring(what) .. "' is unknown")
+        return
+    end
+    local mouse = M.tracks.mouse
+    if not mouse.on then
+        log("I", M.tracks.LOG_TAG, "mouse mode key '" .. what .. "' pressed with the mouse mode off: ignored")
+        return
+    end
+    local now = os.clockhp()
+    local last = M.tracks.key_pressed["mouse " .. what]
+    if last and now - last < M.tracks.KEY_REPEAT then
+        return
+    end
+    M.tracks.key_pressed["mouse " .. what] = now
+    if M.trackinput.menu_open() then
+        log("I", M.tracks.LOG_TAG, "mouse mode key '" .. what .. "' ignored: a menu holds the input")
+        return
+    end
+    if mouse.gesture then
+        log("I", M.tracks.LOG_TAG, "mouse mode key '" .. what .. "' ignored: the mouse button is held")
+        return
+    end
+    log("I", M.tracks.LOG_TAG, "mouse mode key '" .. what .. "'")
+    action()
+end
+
 function M.track_stop_recording()
     if M.tracks.can_edit() then
         M.tracks.answer(M.trackeditor.stop_recording())
     end
+end
+
+-- The setup panel's AI route line for a custom track (ADR-0069 amendment 2026-12-05): the decision for what Confirm
+-- would send now, `json` = {token, race, direction, mode, trackRoute}, answered as BeamCompTrackRoute {token, text}
+-- once the track's record is here (fetched when it is not); no text for anything else. Nothing in the log: the panel
+-- asks on every change.
+function M.track_route_verdict(json)
+    local decoded, request = pcall(jsonDecode, json)
+    if not decoded or type(request) ~= "table" then
+        return
+    end
+    local function answer(text)
+        guihooks.trigger("BeamCompTrackRoute", {token = request.token, text = text})
+    end
+    local map = maps.current()
+    local locator = map and M.customtrack.is_custom_id(request.race) and M.discovery.resolve(request.race, map, true)
+        or nil
+    if not locator or locator.source ~= M.customtrack.SOURCE then
+        answer(nil)
+        return
+    end
+    M.tracks.with_record(locator, function(found)
+        local record = found and M.customtrack.cached(locator.id, locator.rev) or nil
+        local gates, loop, direction = nil, nil, nil
+        if record then
+            gates, loop, direction = M.tracks.route_gates(record, locator.id, request.direction, request.mode)
+        end
+        if not gates then
+            answer(nil)
+            return
+        end
+        local route = (request.trackRoute == "road" or request.trackRoute == "line") and request.trackRoute or nil
+        answer(M.tracks.route_text(M.tracks.route_decision(gates, loop, record, route, direction)))
+    end)
 end
 
 -- The panel's Save field: whether `name` is one a track can be saved under, judged by the one rule
@@ -8381,6 +9213,17 @@ function M.onExtensionLoaded()
     local keys_ok, keys_err = pcall(M.tracks.register_keys)
     if not keys_ok then
         log("W", "beamcomp.track", "track editor keys could not be registered: " .. tostring(keys_err))
+    end
+    -- The mouse mode's action map and filter group outlive a GE Lua reload, and nothing can be in the mouse mode while
+    -- the extension loads: releasing both is always the right state to land on (ADR-0070, the recover block above has
+    -- the same reason). Then the input system is asked to read the mode's action file and input maps, which a zip
+    -- mounted at the join brings and the engine does not re-read by itself.
+    local input_ok, input_err = pcall(function()
+        M.trackinput.release()
+        M.trackinput.announce()
+    end)
+    if not input_ok then
+        log("W", "beamcomp.track", "mouse mode keys could not be set up: " .. tostring(input_err))
     end
     -- A track editor still on screen across a reload shows the session that went with it until told otherwise.
     M.tracks.push_state()
@@ -11692,7 +12535,8 @@ function M.onPreRender(dtReal, dtSim, dtRaw)
     -- the pcall closure so the idle path stays zero-work. This never hides an AI tag: the host's AI cars
     -- are spawned only after raceStart has set M.state.race and are all gone before anything sets it back
     -- to nil (teardown, a rejected raceStart) -- checked 2026-10-08, feature host-sees-ai-nametags.
-    if not M.state.race and not grideditor.state.active and not M.trackeditor.state.active then
+    if not M.state.race and not grideditor.state.active and not M.trackeditor.state.active
+        and not M.tracks.mouse.on then
         return
     end
     -- Per-frame turn budget for the marker orientation slew-limit: real frame time, self-clamped so a
@@ -11794,6 +12638,12 @@ function M.onExtensionUnloaded()
     -- there can restore the three input switches any more. This runs BEFORE M.state is rebuilt, so the
     -- armed flag is still readable (ADR-0052). No-op when no capture is armed.
     M.release_input_capture()
+    -- End the track editor's mouse mode (ADR-0070): its action map and filter group outlive the reload, and its camera
+    -- goes back while somebody still knows where it was. The next load releases the map and the group again.
+    local mouse_ok, mouse_err = pcall(M.tracks.mouse_off, "reload", M.gridcam.RESTORE)
+    if not mouse_ok then
+        log("W", "beamcomp.track", "the mouse mode could not be ended on unload: " .. tostring(mouse_err))
+    end
     -- Give the grid editor's camera back while somebody still knows where it was: after the reload nothing
     -- does (ADR-0063, ADR-0052). Guarded on its own because this hook is called without a pcall, and a
     -- throw here would skip the whole teardown below.

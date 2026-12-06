@@ -6,7 +6,7 @@
 
 export const TIPS = {
     newName: 'The name of the new track. Letters, digits, hyphens and underscores, no spaces.',
-    newKind: 'Circuit: laps that finish on the start line. Sprint: from the start to a finish of its own.',
+    newKind: 'Circuit: laps that finish on the start line. Sprint: from the start to the last gate, the finish.',
     newTrack: 'Start building a new track on this map.',
     startOver({ dirty }) {
         return dirty ? 'Start a new track. Your unsaved changes are lost, so it asks twice.' : 'Start a new track.';
@@ -16,17 +16,21 @@ export const TIPS = {
         return dirty ? 'Open this track. Your unsaved changes are lost, so it asks twice.' : 'Open this track.';
     },
     trackDelete: 'Delete this track and its saved grids.',
-    kind: 'Circuit: laps that finish on the start line. Sprint: from the start to a finish of its own.',
+    kind: 'Circuit: laps that finish on the start line. Sprint: from the start to the last gate, the finish.',
     laps: 'How many laps a race runs when the race setup names none.',
-    aiRoute: 'How the computer drivers find their way. Road network: over the roads from checkpoint to checkpoint. '
-        + 'Driven line: along the line you drove while placing the track.',
-    placeStart: 'Put the start line at your car, facing the way the car points. Starts recording the driven line.',
-    placeCheckpoint: 'Put a checkpoint at your car, facing the way the car points.',
-    placeFinish: 'Put the finish at your car. Ends the driven line.',
-    keys: 'The keys that do the same as the three buttons, so you can place while driving.',
-    bindKeys: 'Open the window where these keys are set.',
+    aiRoute: 'How the computer drivers find their way. Road network: over the roads from checkpoint to checkpoint, '
+        + 'straight where no road reaches. Driven line: along the line you drove while placing the track.',
+    placeGate: 'Put the next gate at your car, facing the way the car points. The first gate is the start and starts '
+        + 'recording the driven line.',
+    placeKey: 'The key that does the same as Place gate, so you can place while driving.',
+    bindKeys: 'Open the window where this key is set.',
+    placeWithMouse: 'Fly the free camera over the map and place the gates with the mouse.',
+    placeWithCar: 'Place the gates where your car stands. The camera goes back to the car.',
+    placeCrosshair: 'Place a gate where the crosshair points.',
+    mouseKeys: 'These keys work while you place with the mouse.',
     width: 'How wide the next checkpoints are, in meters.',
-    recording: 'The line you drive is recorded from the start on. The computer drivers can follow it.',
+    recording: 'Placing the start from the car records the line you drive from there. The computer drivers can follow '
+        + 'it.',
     stopRecording: 'Stop recording the driven line. A circuit\'s line is closed back to the start.',
     gate: 'Select this gate to tune it.',
     prevGate: 'Select the previous gate.',
@@ -37,6 +41,9 @@ export const TIPS = {
     turn: 'Turns the gate, in degrees.',
     gateWidth: 'How wide this gate is, in meters.',
     deleteGate: 'Delete this gate.',
+    undo({ undoWhat }) {
+        return undoWhat ? `Undo the last change: ${undoWhat}.` : 'Undo the last change.';
+    },
     insertGate: 'Add a checkpoint after this gate. It goes to your car when the car is within 100 m of the way to '
         + 'the next gate, else halfway there.',
     saveName: 'The name the track is saved under and raced as. Letters, digits, hyphens and underscores, no spaces.',

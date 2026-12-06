@@ -4,7 +4,7 @@
 // GE owns the session (race/trackeditor.lua through init.lua's M.tracks); this panel is render and input only. It
 // shows BeamCompTrackState (the authoritative session, replaced whole by every push), BeamCompTrackList (the map's
 // saved tracks, names and facts), BeamCompTrackName (GE's verdict on the name in the Save field) and the keyboard
-// keys of the three placement actions (InputBindingsChanged), and calls beamcomp_init back for every action.
+// key of the placement action (InputBindingsChanged), and calls beamcomp_init back for every action.
 //
 // The name a save uses is the one in the Save field, and only GE judges it (customtrack.name_problem, the rule the
 // server's valid_name mirrors): the panel asks on every change of the field and trusts an answer only for the very
@@ -34,8 +34,9 @@ export const WIDTH_STEPS = { coarse: 1, fine: 0.5 };
 
 const EMPTY_STATE = {
     active: false, open: false, name: '', savedName: null, kind: 'circuit', laps: 3, aiRoute: 'road', width: 12,
-    recording: false, linePoints: 0, hasLine: false, hasStart: false, course: [], selected: null, knobs: null,
-    dirty: false, problems: [], keys: false, result: null,
+    recording: false, linePoints: 0, hasLine: false, course: [], selected: null, knobs: null,
+    dirty: false, problems: [], keys: false, result: null, canUndo: false, undoWhat: '', mouse: false, mouseKeys: true,
+    aiVerdict: '',
 };
 
 // A value rounded for a field: at most two decimals, no trailing zeros.
@@ -51,7 +52,7 @@ export function createTrackEditor() {
     const state = shallowRef({ ...EMPTY_STATE });
     const tracks = shallowRef([]);
     const listKnown = ref(false);
-    const keyLabels = shallowRef({ start: '', checkpoint: '', finish: '' });
+    const keyLabels = shallowRef({ place: '' });
     const form = reactive({ newName: '', newKind: 'circuit', saveName: '' });
     // GE's last verdict on a Save field text: {name, problem}. It counts only while `name` is what the field holds.
     const nameVerdict = shallowRef({ name: null, problem: null });
@@ -165,8 +166,9 @@ export function createTrackEditor() {
 
     // ---- placing -------------------------------------------------------------------------------------------------
 
-    function place(what) {
-        callInit('track_place', what);
+    // The next gate at the car: the first is the start, on a sprint the newest is the finish (GE decides).
+    function place() {
+        callInit('track_place');
     }
 
     function setWidth(value) {
@@ -183,6 +185,18 @@ export function createTrackEditor() {
 
     function refreshBindings() {
         engineLua(NOTIFY_BINDINGS);
+    }
+
+    // ---- the mouse mode (ADR-0070) ---------------------------------------------------------------------------------
+
+    // The Place with switch: 'mouse' or 'car', each button its own way, so a stale state can never invert it. GE starts
+    // or ends the mouse mode and says which stands in the next push.
+    function placeWith(mode) {
+        callInit('track_place_with', mode);
+    }
+
+    function placeCrosshair() {
+        callInit('track_crosshair');
     }
 
     // ---- the gates -----------------------------------------------------------------------------------------------
@@ -217,6 +231,11 @@ export function createTrackEditor() {
 
     function insertGate() {
         callInit('track_insert_gate');
+    }
+
+    // The newest change to the course goes back (GE keeps the steps).
+    function undo() {
+        callInit('track_undo');
     }
 
     // ---- saving --------------------------------------------------------------------------------------------------
@@ -292,13 +311,15 @@ export function createTrackEditor() {
         return tipText(key, {
             dirty: state.value.active && state.value.dirty,
             overwriteArmed: !!armedSave.value,
+            undoWhat: state.value.canUndo ? state.value.undoWhat : '',
         });
     }
 
     return {
         state, tracks, listKnown, keyLabels, form, armedLoad, armedDelete, armedSave, armedClose, armedNew,
         onState, onList, onBindings, onNameVerdict, newTrack, startOver, loadTrack, deleteTrack, setMeta, place,
-        setWidth, stopRecording, openKeys, selectGate, stepGate, setKnob, stepKnob, deleteGate, insertGate,
-        checkName, nameProblem, canSave, save, saveLabel, canGoToGrid, toGrid, close, requestData, tip,
+        setWidth, stopRecording, openKeys, placeWith, placeCrosshair, selectGate, stepGate, setKnob, stepKnob,
+        deleteGate, insertGate, undo, checkName, nameProblem, canSave, save, saveLabel, canGoToGrid, toGrid, close,
+        requestData, tip,
     };
 }

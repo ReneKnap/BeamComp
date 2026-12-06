@@ -220,7 +220,8 @@ export const TIPS = {
     aiAdvanced: 'Show the driving values behind the difficulty setting.',
     // A custom track only (ADR-0069). Named the way the dropdown shows the two routes.
     trackRoute: 'How the computer drivers find their way on this custom track. Road network: over the roads from '
-        + 'checkpoint to checkpoint. Driven line: along the line recorded when the track was built.',
+        + 'checkpoint to checkpoint, straight where no road reaches. Driven line: along the line recorded when the '
+        + 'track was built.',
     // Names the two options the way the dropdown shows them, and says WHEN to pick the second one: the internal words
     // ("the road network") are the engine's, not the player's.
     aiRoute: 'How the computer drivers find their way. "snap (road)" keeps them on the roads. "direct '

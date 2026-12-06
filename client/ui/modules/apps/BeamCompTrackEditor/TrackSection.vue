@@ -17,8 +17,8 @@
             <div class="bc-row bc-actions-row">
                 <button class="bc-mini" v-bc-tip="() => track.tip('newTrack')" @click="track.newTrack()">New track</button>
             </div>
-            <div class="bc-hint">Name the track, pick its kind, then drive it: set the start, a checkpoint wherever
-                the race should pass, and on a sprint the finish.</div>
+            <div class="bc-hint">Name the track and pick its kind, then place its gates: the first is the start, and on
+                a sprint the last is the finish.</div>
         </template>
         <!-- A session: the track's own settings, each applied as it is changed. Its name is the Save section's. -->
         <template v-else>
@@ -41,6 +41,9 @@
                         @click="track.setMeta('aiRoute', 'line')">Driven line</button>
                 </div>
             </div>
+            <!-- GE's verdict on the AI route as the course stands (ADR-0069 amendment 2026-12-05): which stretches the
+                 AI drive straight because no road reaches there. -->
+            <div v-if="state.aiVerdict" class="bc-hint bc-ai-verdict">{{ state.aiVerdict }}</div>
             <div class="bc-row bc-actions-row">
                 <button class="bc-mini" :class="{ 'bc-danger': armedNew }" v-bc-tip="() => track.tip('startOver')"
                     @click="track.startOver()">{{ armedNew ? 'Unsaved changes. New track anyway?' : 'New track' }}</button>

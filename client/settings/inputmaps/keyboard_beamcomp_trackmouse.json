@@ -1,0 +1,7 @@
+{
+  "bindings": [
+    {"control": "delete", "action": "beamcompTrackMouseDelete"},
+    {"control": "ctrl z", "action": "beamcompTrackMouseUndo"},
+    {"control": "enter", "action": "beamcompTrackMouseCrosshair"}
+  ]
+}

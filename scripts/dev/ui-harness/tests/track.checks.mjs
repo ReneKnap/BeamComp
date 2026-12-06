@@ -3,12 +3,14 @@
 // against changed copies (where it must fail). Each takes `{ vfs }` and mounts its own panel.
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createWorld } from '../lib/world.mjs';
-import { createVfs } from '../lib/vfs.mjs';
+import { createVfs, REPO_DIR } from '../lib/vfs.mjs';
 import { mountVueApp } from '../lib/vue.mjs';
 import { APP, BINDINGS, idleState, trackList, trackState } from './track.fixtures.mjs';
 
-export const UI_BUILD = '0.10.0-trackeditor-r2/2026-12-04';
+export const UI_BUILD = '0.10.0-trackmouse-r3/2026-12-05';
 export const MOUNT_LINE = `[beamcomp.ui] track editor: vue app mounted (ui ${UI_BUILD}, shared vuebase-r1 from /ui/modules/apps/BeamCompShared)`;
 export const GUARD_LINE = "[beamcomp.ui] track editor: fields pause the game keys through the game's vBngTextInput directive";
 
@@ -181,20 +183,26 @@ export async function assertNewTrack({ vfs } = {}) {
     });
 }
 
-// Placing from the car: the start always, a checkpoint once there is a start, the finish on a sprint only.
+// Placing from the car: ONE button, before the start as after it and on either kind; GE puts the gate after the last
+// (ADR-0069 amendment 2026-12-05). The line under the gates says what the order makes of them, per kind. No start,
+// checkpoint or finish button of its own is left.
 export async function assertPlacing({ vfs } = {}) {
     await withPanel({ vfs }, async ({ app, world }) => {
-        await openSession(app, trackState({ hasStart: false, course: [], selected: null, knobs: undefined }));
-        assert.ok(button(app, 'Checkpoint here').disabled, 'no checkpoint before the start');
-        assert.equal(buttonsNamed(app, 'Set finish').length, 0, 'a circuit has no finish of its own');
+        await openSession(app, trackState({ course: [], selected: null, knobs: undefined }));
+        for (const gone of ['Set start', 'Checkpoint here', 'Set finish']) {
+            assert.equal(buttonsNamed(app, gone).length, 0, `no ${gone}`);
+        }
+        assert.ok(!button(app, 'Place gate').disabled, 'the first gate is placed like any other');
         let mark = world.lua.length;
-        await pressButton(app, 'Set start');
-        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_place('start')"]);
+        await pressButton(app, 'Place gate');
+        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_place()']);
+        assert.equal(textOf(app.query('.bc-order-hint')), 'The first gate is the start, and the laps finish on it.');
         await app.emit('BeamCompTrackState', trackState({ kind: 'sprint' }));
+        assert.equal(buttonsNamed(app, 'Set finish').length, 0, 'a sprint has no finish button either');
+        assert.equal(textOf(app.query('.bc-order-hint')), 'The first gate is the start, the last one the finish.');
         mark = world.lua.length;
-        await pressButton(app, 'Checkpoint here');
-        await pressButton(app, 'Set finish');
-        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_place('checkpoint')", "beamcomp_init.track_place('finish')"]);
+        await pressButton(app, 'Place gate');
+        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_place()']);
         mark = world.lua.length;
         await pressButton(app, 'Keys…');
         await pressButton(app, 'Stop');
@@ -203,29 +211,25 @@ export async function assertPlacing({ vfs } = {}) {
     });
 }
 
-// The line under the buttons names the keyboard key of each placement key, never one the engine switched off, and a
-// circuit's finish not at all.
+// The line under the button names the keyboard key of the placement key, never one the engine switched off nor one
+// on another device.
 export async function assertKeyLine({ vfs } = {}) {
     await withPanel({ vfs }, async ({ app }) => {
         await openSession(app);
-        assert.ok(app.texts().includes('No keys bound yet.'));
+        assert.ok(app.texts().includes('No key bound yet.'));
         await app.emit('InputBindingsChanged', BINDINGS);
-        assert.ok(app.texts().includes('Keys: start Ctrl+K, checkpoint K'), app.texts().join(' | '));
-        await app.emit('BeamCompTrackState', trackState({ kind: 'sprint' }));
-        assert.ok(app.texts().includes('Keys: start Ctrl+K, checkpoint K'), 'a finish key the engine switched off');
-        const finishOn = JSON.parse(JSON.stringify(BINDINGS));
-        delete finishOn.bindings[0].contents.bindings[2].unused;
-        await app.emit('InputBindingsChanged', finishOn);
-        assert.ok(app.texts().includes('Keys: start Ctrl+K, checkpoint K, finish L'));
-        await app.emit('BeamCompTrackState', trackState());
-        assert.ok(app.texts().includes('Keys: start Ctrl+K, checkpoint K'), 'a circuit names no finish key');
+        assert.ok(app.texts().includes('Key: K'), app.texts().join(' | '));
+        const offOnly = JSON.parse(JSON.stringify(BINDINGS));
+        offOnly.bindings[0].contents.bindings.splice(1, 1);
+        await app.emit('InputBindingsChanged', offOnly);
+        assert.ok(app.texts().includes('No key bound yet.'), 'a key the engine switched off is no key');
         await app.emit('BeamCompTrackState', trackState({ keys: false }));
-        assert.ok(app.texts().includes('The keys are not available. Use the buttons.'));
+        assert.ok(app.texts().includes('The key is not available. Use the button.'));
     });
 }
 
 // The gates: a click selects (GE counts from 1), previous / next step, a stepper moves the value GE last pushed, a typed
-// number applies on leaving the field, the start cannot be deleted.
+// number applies on leaving the field, any gate can be deleted, the start included.
 export async function assertGates({ vfs } = {}) {
     await withPanel({ vfs }, async ({ app, world }) => {
         await openSession(app);
@@ -251,10 +255,131 @@ export async function assertGates({ vfs } = {}) {
         assert.equal(rowField(app, 'Width', 1).value, '12', 'and shows the pushed value again');
         assert.ok(!button(app, 'Delete').disabled);
         await app.emit('BeamCompTrackState', trackState({ selected: 1 }));
-        assert.ok(button(app, 'Delete').disabled, 'the start cannot be deleted');
+        assert.ok(!button(app, 'Delete').disabled, 'the start can go too: the next gate becomes the start');
         mark = world.lua.length;
+        await pressButton(app, 'Delete');
         await pressButton(app, 'Add after');
-        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_insert_gate()']);
+        assert.deepEqual(sentSince(world, mark),
+            ['beamcomp_init.track_delete_gate()', 'beamcomp_init.track_insert_gate()']);
+    });
+}
+
+// Undo sits in the toolbar: greyed out while GE has nothing to undo (no session, or no change yet), one call to GE when
+// it has.
+export async function assertUndo({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await app.emit('BeamCompTrackState', idleState());
+        assert.ok(button(app, 'Undo').disabled, 'no session, nothing to undo');
+        await openSession(app);
+        assert.ok(button(app, 'Undo').disabled, 'no change yet');
+        await app.emit('BeamCompTrackState', trackState({ canUndo: true, undoWhat: 'turn of CP 2' }));
+        assert.ok(!button(app, 'Undo').disabled, 'a change to undo');
+        const mark = world.lua.length;
+        await pressButton(app, 'Undo');
+        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_undo()']);
+        await app.emit('BeamCompTrackState', trackState({ canUndo: false }));
+        assert.ok(button(app, 'Undo').disabled, 'the last step went');
+    });
+}
+
+// ----- The mouse mode (ADR-0070) ------------------------------------------------------------------------------------
+
+function sectionTitles(app) {
+    return app.queryAll('.bc-section-title').map(textOf);
+}
+
+// The lit button of the Place with switch.
+function litWay(app) {
+    return app.queryAll('.bc-modebar .bc-seg button').filter(element => element.classList.contains('on')).map(textOf);
+}
+
+// The Place with switch sits under the toolbar with both ways always in view, the one GE says stands lit, with or
+// without a session. Each button asks GE for its own way; with the mouse the place row is the mouse's (no Place gate,
+// no Keys…), with the car it is the car's.
+export async function assertPlaceWith({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await app.emit('BeamCompTrackState', idleState());
+        assert.equal(textOf(app.query('.bc-modebar > span')), 'Place with');
+        assert.deepEqual(litWay(app), ['Car'], 'no mouse mode: Car is lit');
+        assert.equal(app.texts().filter(text => /Free camera/.test(text)).length, 0, 'the old toggle is gone');
+        let mark = world.lua.length;
+        await pressButton(app, 'Mouse');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_place_with('mouse')"]);
+        await openSession(app, trackState({ mouse: true }));
+        assert.deepEqual(litWay(app), ['Mouse'], 'the mouse mode: Mouse is lit');
+        assert.ok(sectionTitles(app).includes('Place with the mouse'));
+        assert.equal(buttonsNamed(app, 'Place gate').length, 0, 'the car row went');
+        assert.equal(buttonsNamed(app, 'Keys…').length, 0, 'the mouse keys are not bound in the controls window');
+        assert.equal(buttonsNamed(app, 'Place at crosshair').length, 1);
+        mark = world.lua.length;
+        await pressButton(app, 'Car');
+        await pressButton(app, 'Mouse');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_place_with('car')",
+            "beamcomp_init.track_place_with('mouse')"], 'each button names its own way, the lit one too');
+        await app.emit('BeamCompTrackState', trackState({ mouse: false }));
+        assert.deepEqual(litWay(app), ['Car']);
+        assert.ok(sectionTitles(app).includes('Place from the car'));
+        assert.equal(buttonsNamed(app, 'Place gate').length, 1, 'the car row is back');
+        assert.equal(buttonsNamed(app, 'Place at crosshair').length, 0);
+    });
+}
+
+// The mouse's row: Place at crosshair places right away, and nothing is armed any more (no Set start, no Set finish, on
+// either kind, with a start or without); the hint says what a click does, and the order line what the order makes of
+// the gates.
+export async function assertMouseRow({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        const hint = 'Click the ground to add a gate, a gate to select it, the line between two gates to insert one. '
+            + 'Hold and move the mouse to turn and widen.';
+        await openSession(app, trackState({ mouse: true }));
+        const mark = world.lua.length;
+        await pressButton(app, 'Place at crosshair');
+        assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_crosshair()']);
+        assert.equal(textOf(app.query('.bc-mouse-hint')), hint);
+        for (const state of [trackState({ mouse: true, kind: 'sprint' }), trackState({ mouse: true, kind: 'sprint',
+            course: [], selected: null, knobs: undefined })]) {
+            await app.emit('BeamCompTrackState', state);
+            const armed = buttonsNamed(app, 'Set start').length + buttonsNamed(app, 'Set finish').length;
+            assert.equal(armed, 0, 'no arming');
+            assert.equal(textOf(app.query('.bc-mouse-hint')), hint);
+            assert.equal(textOf(app.query('.bc-order-hint')), 'The first gate is the start, the last one the finish.');
+        }
+        await app.emit('BeamCompTrackState', trackState({ mouse: true, mouseKeys: false }));
+        assert.ok(app.texts().includes('The click and the keys are not available. Use Place at crosshair.'),
+            'without the action map the line says what still works');
+    });
+}
+
+// GE's AI route verdict sits under the AI route row as GE pushes it, and nothing stands there without one.
+export async function assertAiVerdict({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app }) => {
+        const text = 'AI: the road network, straight from CP 1 to CP 2 and from CP 2 to the finish.';
+        await openSession(app, trackState({ aiVerdict: text }));
+        const line = app.query('.bc-ai-verdict');
+        assert.ok(line, 'the verdict line');
+        assert.equal(textOf(line), text);
+        const row = line.previousElementSibling;
+        assert.equal(textOf(row.querySelector(':scope > span')), 'AI route', 'right under the AI route row');
+        await app.emit('BeamCompTrackState', trackState({ aiVerdict: '' }));
+        assert.equal(app.query('.bc-ai-verdict'), null, 'no verdict, no line');
+    });
+}
+
+// A control as a key line writes it ('ctrl z' -> 'Ctrl+Z').
+function controlLabel(control) {
+    return control.split(/\s+/).map(part => part.charAt(0).toUpperCase() + part.slice(1)).join('+');
+}
+
+// The key line names exactly the keys the shipped input map binds, read from the file that ships (not from the panel).
+export async function assertMouseKeyLine({ vfs } = {}) {
+    const shipped = JSON.parse(fs.readFileSync(
+        path.join(REPO_DIR, 'client/settings/inputmaps/keyboard_beamcomp_trackmouse.json'), 'utf8'));
+    const expected = Object.fromEntries(shipped.bindings.map(binding => [binding.action, controlLabel(binding.control)]));
+    await withPanel({ vfs }, async ({ app }) => {
+        await openSession(app, trackState({ mouse: true }));
+        const line = textOf(app.query('.bc-keys'));
+        assert.equal(line, `Keys: ${expected.beamcompTrackMouseDelete} deletes the selected gate, `
+            + `${expected.beamcompTrackMouseUndo} undoes, ${expected.beamcompTrackMouseCrosshair} places at the crosshair.`);
     });
 }
 
@@ -310,9 +435,9 @@ export async function assertSettings({ vfs } = {}) {
 // (case does not count, as on the server).
 export async function assertSave({ vfs } = {}) {
     await withPanel({ vfs }, async ({ app, world }) => {
-        await openSession(app, trackState({ problems: ['Set the start.'] }));
+        await openSession(app, trackState({ problems: ['Place the start.'] }));
         await judge(app, 'Loop');
-        assert.ok(app.texts().includes('Set the start.'));
+        assert.ok(app.texts().includes('Place the start.'));
         assert.ok(button(app, 'Save').disabled, 'a problem blocks the save');
         await app.emit('BeamCompTrackState', trackState({ problems: {} }));
         assert.ok(!button(app, 'Save').disabled, 'an empty Lua list is no problem');

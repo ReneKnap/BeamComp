@@ -7,8 +7,10 @@ import assert from 'node:assert/strict';
 import { createVfs } from '../lib/vfs.mjs';
 import { installDom } from '../lib/dom.mjs';
 import {
-    assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertKeyLine, assertMountLine, assertNameVerdict,
-    assertSave, assertSavedList, assertTypingGuard, assertTypingGuardFallback,
+    assertAiVerdict, assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertKeyLine, assertMountLine,
+    assertMouseKeyLine,
+    assertMouseRow, assertNameVerdict, assertPlaceWith, assertPlacing, assertSave, assertSavedList, assertTypingGuard,
+    assertTypingGuardFallback, assertUndo,
 } from './track.checks.mjs';
 
 await installDom();
@@ -33,7 +35,7 @@ const MUTATIONS = [
     {
         what: 'the UI build drifts from BUILD_MARKER',
         file: `${APP}/app.vue`,
-        find: "const UI_BUILD = '0.10.0-trackeditor-r2/2026-12-04';",
+        find: "const UI_BUILD = '0.10.0-trackmouse-r3/2026-12-05';",
         replace: "const UI_BUILD = '0.10.0-trackeditor-r1/2026-12-04';",
         check: assertMountLine,
     },
@@ -136,11 +138,25 @@ const MUTATIONS = [
         check: assertKeyLine,
     },
     {
-        what: 'a circuit names a finish key',
-        file: `${APP}/PlaceSection.vue`,
-        find: "(what !== 'finish' || state.value.kind === 'sprint')",
-        replace: 'true',
+        what: 'the key line reads the key of another action',
+        file: `${APP}/keys.js`,
+        find: "{ what: 'place', action: 'beamcompTrackPlace' },",
+        replace: "{ what: 'place', action: 'recover_vehicle' },",
         check: assertKeyLine,
+    },
+    {
+        what: 'Place gate asks GE for a start of its own',
+        file: `${APP}/track.js`,
+        find: "        callInit('track_place');\n",
+        replace: "        callInit('track_place', 'start');\n",
+        check: assertPlacing,
+    },
+    {
+        what: 'the order line calls a sprint a circuit',
+        file: `${APP}/PlaceSection.vue`,
+        find: "return state.value.kind === 'sprint' ?",
+        replace: 'return false ?',
+        check: assertPlacing,
     },
     {
         what: 'a gate click selects the gate before it',
@@ -150,11 +166,74 @@ const MUTATIONS = [
         check: assertGates,
     },
     {
-        what: 'the start can be deleted',
+        what: 'the start cannot be deleted',
         file: `${APP}/GatesSection.vue`,
-        find: ":disabled=\"selectedKind() === 'start'\"",
-        replace: ':disabled="false"',
+        find: 'class="bc-mini bc-danger" v-bc-tip',
+        replace: 'class="bc-mini bc-danger" :disabled="state.selected === 1" v-bc-tip',
         check: assertGates,
+    },
+    {
+        what: 'Undo is offered with nothing to undo',
+        file: `${APP}/TrackEditor.vue`,
+        find: ':disabled="!state.canUndo"',
+        replace: ':disabled="!state.active"',
+        check: assertUndo,
+    },
+    {
+        what: 'Undo asks GE for nothing',
+        file: `${APP}/track.js`,
+        find: "        callInit('track_undo');\n",
+        replace: '',
+        check: assertUndo,
+    },
+    {
+        what: 'the switch lights Mouse while the car places',
+        file: `${APP}/TrackEditor.vue`,
+        find: ':class="{ on: state.mouse }"',
+        replace: ':class="{ on: !state.mouse }"',
+        check: assertPlaceWith,
+    },
+    {
+        what: 'every button of the switch asks for the mouse',
+        file: `${APP}/track.js`,
+        find: "callInit('track_place_with', mode);",
+        replace: "callInit('track_place_with', 'mouse');",
+        check: assertPlaceWith,
+    },
+    {
+        what: 'the mouse mode keeps the car row',
+        file: `${APP}/PlaceSection.vue`,
+        find: '<template v-if="state.mouse">',
+        replace: '<template v-if="false">',
+        check: assertPlaceWith,
+    },
+    {
+        what: 'Place at crosshair asks GE for nothing',
+        file: `${APP}/track.js`,
+        find: "        callInit('track_crosshair');\n",
+        replace: '',
+        check: assertMouseRow,
+    },
+    {
+        what: 'without the action map the key line still promises the keys',
+        file: `${APP}/PlaceSection.vue`,
+        find: "return state.value.mouseKeys ? mouseKeysLine() : 'The click and the keys are not available. Use Place at crosshair.';",
+        replace: 'return mouseKeysLine();',
+        check: assertMouseRow,
+    },
+    {
+        what: 'the AI route verdict is not shown',
+        file: `${APP}/TrackSection.vue`,
+        find: '<div v-if="state.aiVerdict" class="bc-hint bc-ai-verdict">',
+        replace: '<div v-if="false" class="bc-hint bc-ai-verdict">',
+        check: assertAiVerdict,
+    },
+    {
+        what: 'the key line names a key the input map does not ship',
+        file: `${APP}/keys.js`,
+        find: "control: 'ctrl z'",
+        replace: "control: 'ctrl y'",
+        check: assertMouseKeyLine,
     },
 ];
 

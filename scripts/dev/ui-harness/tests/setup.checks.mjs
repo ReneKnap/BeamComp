@@ -12,7 +12,7 @@ import { angularOriginal } from '../lib/angular.mjs';
 import { SETUP_DATA, STORED_FORM, GRIDS, POOL_NAMES } from './setup.scenarios.mjs';
 
 const APP = 'BeamCompSetup';
-const UI_BUILD = '0.10.0-trackeditor-r2/2026-12-04';
+const UI_BUILD = '0.10.0-trackmouse-r3/2026-12-05';
 const MOUNT_LINE = `[beamcomp.ui] setup panel: vue app mounted (ui ${UI_BUILD}, shared vuebase-r1 from /ui/modules/apps/BeamCompShared)`;
 const GUARD_LINE = "[beamcomp.ui] setup panel: fields pause the game keys through the game's vBngTextInput directive";
 
@@ -160,11 +160,12 @@ function unscope(selector, scope) {
         .join(', ');
 }
 
-// Rules for features added after the port (ADR-0069), at the end of the sheet and in this order, read back like the
-// rest. Everything before them is still the original's, rule for rule.
+// Rules for features added after the port (ADR-0069 and its amendments), at the end of the sheet and in this order,
+// read back like the rest. Everything before them is still the original's, rule for rule.
 const ADDED_RULES = [
     ['.bc-dd-opt.bc-dd-off', 'color: #777;cursor: default'],
     ['.bc-dd-opt.bc-dd-off:hover', 'background: none'],
+    ['.bc-route-verdict', 'font-size: 12px;color: #9aa3ad;margin: -2px 0 4px 0'],
 ];
 
 // The panel's ONE sheet is the Angular sheet, rule for rule and in the same order: every selector the original had,

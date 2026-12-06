@@ -303,4 +303,7 @@ onMounted(() => {
    (ADR-0069). */
 .bc-setup :deep(.bc-dd-opt.bc-dd-off) { color: #777; cursor: default; }
 .bc-setup :deep(.bc-dd-opt.bc-dd-off:hover) { background: none; }
+/* Added after the port. GE's AI route verdict under a custom track's AI route row (ADR-0069 amendment 2026-12-05):
+   information, so not amber like .bc-warn. */
+.bc-setup :deep(.bc-route-verdict) { font-size: 12px; color: #9aa3ad; margin: -2px 0 4px 0; }
 </style>

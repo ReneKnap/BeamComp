@@ -1,7 +1,7 @@
 <template>
     <div v-if="state.active" class="bc-section">
         <div class="bc-section-title">Gates</div>
-        <div v-if="!state.course.length" class="bc-hint">No gate yet. Drive to the start line and set the start.</div>
+        <div v-if="!state.course.length" class="bc-hint">No gate yet. The first gate you place is the start.</div>
         <div v-else class="bc-gate-list">
             <button
                 v-for="(entry, index) in state.course"
@@ -32,7 +32,7 @@
             />
             <div class="bc-row bc-gate-actions">
                 <button class="bc-mini" v-bc-tip="() => track.tip('insertGate')" @click="track.insertGate()">Add after</button>
-                <button class="bc-mini bc-danger" :disabled="selectedKind() === 'start'" v-bc-tip="() => track.tip('deleteGate')"
+                <button class="bc-mini bc-danger" v-bc-tip="() => track.tip('deleteGate')"
                     @click="track.deleteGate()">Delete</button>
             </div>
         </template>
@@ -42,7 +42,8 @@
 
 <script setup>
 // The gates in race order (start, CP 1 .. CP n, a sprint's finish): one selected at a time, tuned with five knobs,
-// deleted, or followed by a new one. GE draws the selected gate highlighted in the world.
+// deleted (the gates after it move up, so the start can go too), or followed by a new one. GE draws the selected gate
+// highlighted in the world.
 import { inject } from 'vue';
 import { vBcTip } from '../BeamCompShared/tips.js';
 import { KNOBS, TRACK_KEY } from './track.js';
@@ -59,11 +60,6 @@ function selectedEntry() {
 function selectedLabel() {
     const entry = selectedEntry();
     return entry ? entry.label : '';
-}
-
-function selectedKind() {
-    const entry = selectedEntry();
-    return entry ? entry.kind : '';
 }
 </script>
 

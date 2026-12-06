@@ -2,6 +2,18 @@
     <div class="bc-track" data-bc-tip-root>
         <div class="bc-toolbar">
             <span class="bc-title">Track Editor</span>
+            <button class="bc-mini bc-undo" :disabled="!state.canUndo" v-bc-tip="() => track.tip('undo')"
+                @click="track.undo()">Undo</button>
+        </div>
+        <!-- How gates are placed, both ways always in view; GE says which stands (ADR-0070 amendment 2026-12-05). -->
+        <div class="bc-modebar">
+            <span>Place with</span>
+            <div class="bc-seg">
+                <button :class="{ on: state.mouse }" v-bc-tip="() => track.tip('placeWithMouse')"
+                    @click="track.placeWith('mouse')">Mouse</button>
+                <button :class="{ on: !state.mouse }" v-bc-tip="() => track.tip('placeWithCar')"
+                    @click="track.placeWith('car')">Car</button>
+            </div>
         </div>
         <div class="bc-scroll">
             <TrackSection />
@@ -37,7 +49,7 @@ import TrackSection from './TrackSection.vue';
 
 const report = consoleReporter('track editor');
 const track = createTrackEditor();
-const { armedClose } = track;
+const { state, armedClose } = track;
 provide(TRACK_KEY, track);
 // Every field of the panel stops the game keys while it has the focus (typing.js), probed once per mount.
 const typingGuard = chooseTypingGuard();
@@ -48,7 +60,7 @@ hooks.on('BeamCompTrackState', track.onState);
 hooks.on('BeamCompTrackList', track.onList);
 // GE's verdict on the name in the Save field (init.lua M.track_check_name).
 hooks.on('BeamCompTrackName', track.onNameVerdict);
-// The keys of the three placement actions, for the line under the buttons.
+// The key of the placement action, for the line under the car's button.
 hooks.on('InputBindingsChanged', track.onBindings);
 
 onMounted(() => {
@@ -76,6 +88,10 @@ onMounted(() => {
   font-weight: 700; cursor: pointer; }
 .bc-close { background: #444; color: #ddd; }
 .bc-close.bc-armed { background: #a33; color: #fff; }
+/* The Place with switch: a bar of its own under the toolbar, its two buttons the panel's segmented ones. */
+.bc-modebar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+  border-bottom: 1px solid rgba(255,255,255,0.12); }
+.bc-modebar > span { flex: 0 0 auto; color: #cdd; }
 
 /* The building blocks every section shares, in ONE block under the panel root (:deep reaches the sections), with the
    grid editor's look. */

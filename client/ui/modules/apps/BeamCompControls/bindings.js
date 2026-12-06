@@ -17,14 +17,13 @@ export const ASSISTS = [
     { label: 'Recover', does: 'Back to the last checkpoint.', action: 'recover_vehicle_alt' },
 ];
 
-// The track editor's three placement keys (ADR-0069): BeamMP keybinds GE registers through MPKeybindsGE (init.lua
-// M.tracks.KEYS) and the track editor names under its buttons (BeamCompTrackEditor/keys.js TRACK_ACTIONS); the
-// harness compares the three copies. Shown only to a race admin (GE's trackKeys) and only for an action the engine
-// knows, so a game without BeamMP's keybinds shows no row it could not bind.
+// The track editor's placement key (ADR-0069, one key since its amendment 2026-12-05): a BeamMP keybind GE registers
+// through MPKeybindsGE (init.lua M.tracks.KEYS) and the track editor names under its button
+// (BeamCompTrackEditor/keys.js TRACK_ACTIONS); the harness compares the three copies. Shown only to a race admin (GE's
+// trackKeys) and only for an action the engine knows, so a game without BeamMP's keybinds shows no row it could not
+// bind.
 export const TRACK_KEYS = [
-    { label: 'Track start', does: 'Sets the start at your car.', action: 'beamcompTrackStart' },
-    { label: 'Track checkpoint', does: 'Sets a checkpoint at your car.', action: 'beamcompTrackCheckpoint' },
-    { label: 'Track finish', does: 'Sets the finish at your car.', action: 'beamcompTrackFinish' },
+    { label: 'Place gate', does: 'Puts the next track gate at your car.', action: 'beamcompTrackPlace' },
 ];
 
 // The props the chips hand the game's BngBinding. The window probes the component for exactly these before it

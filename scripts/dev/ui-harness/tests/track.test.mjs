@@ -1,6 +1,6 @@
 // The Vue track editor (ADR-0069). It has no Angular original, so every promise is a named check (track.checks.mjs),
 // plus the rules the CLAUDE.md sections "UI apps run on the game's Vue runtime", "Hover help" and "Grid layout
-// constants are hand-mirrored" ask of every BeamComp app, and the three places the placement key names are written.
+// constants are hand-mirrored" ask of every BeamComp app, and the three places the placement key name is written.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,9 +11,10 @@ import { createWorld } from '../lib/world.mjs';
 import { loadUiModule, mountVueApp } from '../lib/vue.mjs';
 import { appFolderPath, REPO_DIR } from '../lib/vfs.mjs';
 import {
-    assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertHookGuard, assertKeyLine, assertMountLine,
-    assertNameVerdict, assertNewTrack, assertPlacing, assertSave, assertSavedList, assertSettings, assertToGrid,
-    assertTypingGuard, assertTypingGuardFallback, UI_BUILD,
+    assertAiVerdict, assertCloseAndStartOver, assertFieldKeepsTyping, assertGates, assertHookGuard, assertKeyLine,
+    assertMountLine,
+    assertMouseKeyLine, assertMouseRow, assertNameVerdict, assertNewTrack, assertPlaceWith, assertPlacing, assertSave,
+    assertSavedList, assertSettings, assertToGrid, assertTypingGuard, assertTypingGuardFallback, assertUndo, UI_BUILD,
 } from './track.checks.mjs';
 import { APP } from './track.fixtures.mjs';
 
@@ -54,20 +55,72 @@ test('a new track goes to GE with its trimmed name and its kind', async () => {
     await assertNewTrack();
 });
 
-test('placing: start, checkpoint after a start, finish on a sprint only; the keys and the recording', async () => {
+test('placing from the car: one button that puts the next gate after the last; the key and the recording', async () => {
     await assertPlacing();
 });
 
-test('the key line names the keyboard keys GE registered, never a switched-off one', async () => {
+test('the key line names the keyboard key GE registered, never a switched-off one', async () => {
     await assertKeyLine();
 });
 
-test('the gates: select, step, the knobs, delete and insert', async () => {
+test('the gates: select, step, the knobs, delete (the start too) and insert', async () => {
     await assertGates();
 });
 
 test('a number field keeps what the admin types and shows GE\'s answer after it', async () => {
     await assertFieldKeepsTyping();
+});
+
+test('undo: greyed out with nothing to undo, one call to GE when there is', async () => {
+    await assertUndo();
+});
+
+test('the Place with switch shows both ways, lights the one GE names, and the place row follows it', async () => {
+    await assertPlaceWith();
+});
+
+test("the mouse's row: Place at crosshair places, nothing is armed, the hints say what a click does", async () => {
+    await assertMouseRow();
+});
+
+test('the mouse key line names the keys the shipped input map binds', async () => {
+    await assertMouseKeyLine();
+});
+
+test('the mouse keys are the same in the panel, the action file, both input maps and GE', async () => {
+    const { MOUSE_CLICK, MOUSE_KEYS } = await loadUiModule(MODULE('keys.js'), { world: createWorld() });
+    const read = file => JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'client', file), 'utf8'));
+    const actions = read('lua/ge/extensions/core/input/actions/beamcomp_trackmouse.json');
+    const bound = Object.fromEntries([
+        ...read('settings/inputmaps/mouse_beamcomp_trackmouse.json').bindings,
+        ...read('settings/inputmaps/keyboard_beamcomp_trackmouse.json').bindings,
+    ].map(binding => [binding.action, binding.control]));
+    assert.equal(bound[MOUSE_CLICK.action], MOUSE_CLICK.control, 'the click');
+    assert.equal(actions[MOUSE_CLICK.action].onChange, 'if beamcomp_init then beamcomp_init.track_mouse_button(VALUE) end');
+    for (const key of MOUSE_KEYS) {
+        assert.equal(bound[key.action], key.control, `${key.what} on the shipped control`);
+        assert.equal(actions[key.action].onDown, `if beamcomp_init then beamcomp_init.track_mouse_key('${key.what}') end`);
+    }
+    assert.deepEqual(Object.keys(actions).sort(), [MOUSE_CLICK, ...MOUSE_KEYS].map(key => key.action).sort());
+    const initLua = fs.readFileSync(path.join(CLIENT_LUA, 'init.lua'), 'utf8');
+    assert.match(initLua, /^function M\.track_mouse_button\(value\)/m);
+    assert.match(initLua, /^function M\.track_mouse_key\(what\)/m);
+    const handlers = initLua.match(/^M\.tracks\.MOUSE_KEY_ACTIONS = \{([\s\S]*?)^\}/m)[1];
+    assert.deepEqual([...handlers.matchAll(/^ {4}([a-z]+) = function/gm)].map(match => match[1]),
+        MOUSE_KEYS.map(key => key.what), 'GE handles each key the panel names, in the same order');
+});
+
+test("the Undo help names the step GE would take back, and nothing once there is none", async () => {
+    const { createTrackEditor } = await loadUiModule(MODULE('track.js'), { world: createWorld() });
+    const track = createTrackEditor();
+    track.onState({ active: true, canUndo: true, undoWhat: 'move CP 2' });
+    assert.equal(track.tip('undo'), 'Undo the last change: move CP 2.');
+    track.onState({ active: true, canUndo: false, undoWhat: 'move CP 2' });
+    assert.equal(track.tip('undo'), 'Undo the last change.');
+});
+
+test("GE's AI route verdict stands under the AI route row", async () => {
+    await assertAiVerdict();
 });
 
 test("the track's own settings apply as they change", async () => {
@@ -137,7 +190,8 @@ test('the shipped copy carries no dash', async () => {
     const { KNOBS } = await loadUiModule(MODULE('track.js'), { world: createWorld() });
     const texts = [
         ...Object.values(TIPS).flatMap(entry => (typeof entry === 'function'
-            ? [entry({ dirty: true, overwriteArmed: true }), entry({ dirty: false, overwriteArmed: false })]
+            ? [entry({ dirty: true, overwriteArmed: true, undoWhat: 'move CP 2' }),
+                entry({ dirty: false, overwriteArmed: false, undoWhat: '' })]
             : [entry])),
         ...KNOBS.map(knob => knob.label),
     ];
@@ -169,14 +223,14 @@ test('Reset UI layout and the session sweep cover the track editor too', () => {
     assert.ok(initLua.includes('M.uilayout.ensure_visible("beamCompTrackEditor")'), 'GE shows the app by its directive');
 });
 
-test('the three placement key names are the same in GE, the track editor and the controls window', async () => {
+test('the placement key name is the same in GE, the track editor and the controls window', async () => {
     const initLua = fs.readFileSync(path.join(CLIENT_LUA, 'init.lua'), 'utf8');
     const block = initLua.match(/^M\.tracks\.KEYS = \{([\s\S]*?)^\}/m)[1];
     const geActions = [...block.matchAll(/action = "([A-Za-z]+)"/g)].map(match => match[1]);
     const geWhats = [...block.matchAll(/what = "([a-z]+)"/g)].map(match => match[1]);
     const { TRACK_ACTIONS } = await loadUiModule(MODULE('keys.js'), { world: createWorld() });
     const { TRACK_KEYS } = await loadUiModule('/ui/modules/apps/BeamCompControls/bindings.js', { world: createWorld() });
-    assert.deepEqual(geActions, ['beamcompTrackStart', 'beamcompTrackCheckpoint', 'beamcompTrackFinish']);
+    assert.deepEqual(geActions, ['beamcompTrackPlace'], 'one key: the order decides what a gate is');
     assert.deepEqual(TRACK_ACTIONS.map(entry => entry.action), geActions);
     assert.deepEqual(TRACK_ACTIONS.map(entry => entry.what), geWhats);
     assert.deepEqual(TRACK_KEYS.map(entry => entry.action), geActions);

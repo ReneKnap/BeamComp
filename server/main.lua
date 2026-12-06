@@ -10983,7 +10983,12 @@ local function handle_ai_route_notice(player_id, payload)
         return
     end
     local per_lap = tonumber(type(payload) == "table" and payload.perLap) or 0
-    broadcast_chat(string.format("BeamComp: AI route source=%s: %d waypoint(s)/lap", source, per_lap))
+    -- A custom track's straight stretches (ADR-0069 amendment 2026-12-05): a display phrase the owner's client composed
+    -- ("from CP 1 to CP 2 and from CP 2 to the finish"), relayed as it came, capped, never read.
+    local straight = type(payload.straight) == "string" and payload.straight ~= "" and payload.straight:sub(1, 300)
+        or nil
+    broadcast_chat(string.format("BeamComp: AI route source=%s: %d waypoint(s)/lap%s", source, per_lap,
+        straight and ("; straight " .. straight) or ""))
 end
 
 -- Post a client's /races reply to that player. The client (which owns race knowledge, ADR-0005) built

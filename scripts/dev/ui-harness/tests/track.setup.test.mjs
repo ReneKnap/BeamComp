@@ -58,6 +58,21 @@ function hasRouteRow(app) {
     return app.queryAll('.bc-row > span').some(span => span.textContent.trim() === 'AI route');
 }
 
+// The AI route verdict GE answered for the current question, or '' when no line stands.
+function routeVerdict(app) {
+    const line = app.query('.bc-route-verdict');
+    return line ? line.textContent.trim() : '';
+}
+
+// The panel's AI route question after its debounce, parsed, or null when it asked nothing since `mark`.
+async function routeQuestion(t, app, world, mark) {
+    t.mock.timers.tick(300);
+    await app.settle();
+    const prefix = "beamcomp_init.track_route_verdict('";
+    const call = world.lua.slice(mark).reverse().find(line => line.startsWith(prefix));
+    return call ? JSON.parse(call.slice(prefix.length, -2).replace(/\\(['\\])/g, '$1')) : null;
+}
+
 // The overrides Confirm & Build Grid sends now.
 async function confirmedOverrides(app) {
     await clickButton(app, 'Confirm & Build Grid');
@@ -144,5 +159,53 @@ test('the race list shows a custom track with its gray detail line', async t => 
     await openDropdown(app, 'Race');
     const loop = app.queryAll('.bc-dd-list .bc-dd-opt').find(option => option.textContent.includes('Loop'));
     assert.equal(loop.querySelector('.bc-race-facts').textContent.trim(), 'custom · circuit · 3 laps · 4 cp · 1.2 km/lap');
+    await app.unmount();
+});
+
+test('a custom track with AI asks GE for its AI route and shows the answer under the AI route row', async t => {
+    const { app, world } = await mountPanel(t);
+    const asked = await routeQuestion(t, app, world, 0);
+    assert.deepEqual({ ...asked, token: undefined },
+        { race: LOOP, direction: 'forward', mode: '', trackRoute: '', token: undefined },
+        'what Confirm would send now');
+    assert.equal(routeVerdict(app), '', 'nothing before the answer');
+    await app.emit('BeamCompTrackRoute', { token: asked.token - 1, text: 'AI: the road network all the way.' });
+    assert.equal(routeVerdict(app), '', 'an answer to an older question is not shown');
+    const text = 'AI: the road network, straight from CP 1 to CP 2.';
+    await app.emit('BeamCompTrackRoute', { token: asked.token, text });
+    assert.equal(routeVerdict(app), text);
+    const line = app.query('.bc-route-verdict');
+    assert.equal(line.previousElementSibling.querySelector(':scope > span').textContent.trim(), 'AI route',
+        'right under the AI route row');
+    await app.unmount();
+});
+
+test('the question follows the direction, the mode and the picked route, and the old answer goes', async t => {
+    const { app, world } = await mountPanel(t);
+    let asked = await routeQuestion(t, app, world, 0);
+    await app.emit('BeamCompTrackRoute', { token: asked.token, text: 'AI: the road network all the way.' });
+    let mark = world.lua.length;
+    await toggleCheckbox(app, 'Reverse');
+    assert.equal(routeVerdict(app), '', 'the old answer goes with the question');
+    asked = await routeQuestion(t, app, world, mark);
+    assert.equal(asked.direction, 'reverse');
+    mark = world.lua.length;
+    await choose(app, 'AI route', 'driven line');
+    asked = await routeQuestion(t, app, world, mark);
+    assert.equal(asked.trackRoute, 'line');
+    await app.unmount();
+});
+
+test('a game race or a race without AI asks nothing and shows no AI route line', async t => {
+    const { app, world } = await mountPanel(t, { form: { ...STORED_FORM, race: RACE_CIRCUIT } });
+    assert.equal(await routeQuestion(t, app, world, 0), null, 'a game race');
+    await choose(app, 'Race', 'Loop');
+    const asked = await routeQuestion(t, app, world, 0);
+    await app.emit('BeamCompTrackRoute', { token: asked.token, text: 'AI: straight from gate to gate.' });
+    assert.equal(routeVerdict(app), 'AI: straight from gate to gate.');
+    const mark = world.lua.length;
+    await toggleCheckbox(app, 'AI opponents');
+    assert.equal(await routeQuestion(t, app, world, mark), null, 'no AI, no question');
+    assert.equal(routeVerdict(app), '', 'and no line');
     await app.unmount();
 });
