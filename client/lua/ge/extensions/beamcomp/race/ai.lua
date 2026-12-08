@@ -707,59 +707,214 @@ function M.restage(cars, dt)
     end
 end
 
--- Resolve a race route (list of {pos = {x,y,z}}) to a de-duplicated list of navgraph WAYPOINT NAMES,
--- GE-side (SPIKE #1, ADR-0036). The checkpoint names are race-internal ("Pathnode 3") and are not in the
--- AI navgraph, so each route position is mapped to its nearest navgraph waypoint via the GE `map` global
--- (the VE has no `map`; doing it GE-side keeps the queued VE command trivial and crash-proof). Each lookup
--- is pcall-guarded. Returns the names list (empty if `map` is unavailable -> the caller falls back to a
--- span drive so the car still moves). NOTE: do NOT interpolate extra points between route nodes and snap
--- them -- a straight-line interpolation lands off-road and findClosestRoad then jumps to unrelated roads,
+-- ===== a position's road node ===================================================================
+--
+-- A race route is positions; the game AI drives road nodes. Which node a position becomes is decided here,
+-- once, the way the game's own race path decides it (gameplay/race/path.lua getAiPath, 0.40.6):
+--   * the closest road is searched within max(40 m, the point's own radius);
+--   * map.findClosestRoad names that road's two ends in the road's own order, whichever is nearer, and the
+--     game keeps the NEARER one (the point's place along the edge above the middle swaps to the second).
+-- Until 2026-12-08 the first end was kept as it came. Measured in game on Hirochi's derby
+-- (aiRace/004-derby): the route point at CP5 resolved to the far end of its road, 58 m away and off the
+-- racing line, every AI drove from CP5 straight at it into the concrete wall the mission puts there, with
+-- the racing mode on and off alike, and no AI finished a lap. With the nearer end the same drive laps at
+-- the pace of the game's own mission call (ADR-0036 amendment 2026-12-08).
+--
+-- One deviation from the game: it gives a race NO AI path when a single point has no road within that
+-- reach. Here such a point falls back to the search without a limit and still takes the nearer end, and
+-- the race's first arm names those points in a `W` line (M.drive). A race that had AI keeps them.
+--
+-- One namespace table carries it, declared before its first user: a single top-level local.
+local snap = {}
+
+snap.MIN_REACH = 40.0   -- metres: the game's own floor of the search around a race point
+snap.FAR_LISTED = 12    -- route points the `W` line about far roads spells out before it counts the rest
+-- How far (metres) beyond an open route's finish a road end should lie to be its last target. A car brakes
+-- to a stop ON its last target (measured against the engine, ADR-0036 amendment 2026-12-06 fact 5), so an
+-- end right behind the line has the car arrive at the line slow, and an end before it never gets it there.
+snap.PAST_FINISH = 10.0
+
+-- The navgraph's nodes by name (map.getMap().nodes, the lookup the game's race path uses), or nil.
+function snap.graph_nodes()
+    if type(map) ~= "table" or type(map.getMap) ~= "function" then
+        return nil
+    end
+    local ok, graph = pcall(map.getMap)
+    return (ok and type(graph) == "table" and type(graph.nodes) == "table") and graph.nodes or nil
+end
+
+-- Two road ends ordered nearer first, as the game orders them: where `position` falls along the line from
+-- `first` to `second` (the arithmetic of LuaVec3:xnormOnLine, on plain numbers) decides, and above the
+-- middle the second end is the nearer one. Without both ends' positions the order stays as it came. The ONE
+-- place this rule lives; every site that turns a road into a single target goes through it.
+function snap.nearer_first(position, first, second, graph_nodes)
+    local a = graph_nodes and graph_nodes[first]
+    local b = graph_nodes and second and graph_nodes[second]
+    if not (a and b and a.pos and b.pos) then
+        return first, second
+    end
+    local vx, vy, vz = b.pos.x - a.pos.x, b.pos.y - a.pos.y, b.pos.z - a.pos.z
+    local along = (vx * (position.x - a.pos.x) + vy * (position.y - a.pos.y) + vz * (position.z - a.pos.z))
+        / (vx * vx + vy * vy + vz * vz + 1e-30)
+    if along > 0.5 then
+        return second, first
+    end
+    return first, second
+end
+
+-- The road a position resolves to: its two ends (the nearer first), how far the road is, and whether it lay
+-- within reach (the game's search) or only the search without a limit found it. nil when there is no road
+-- at all: none within the engine's own last resort of 200 m, no navgraph, or no position.
+function snap.road_ends(position, radius, graph_nodes)
+    -- A position is a plain {x, y, z} or the engine's own vec3, which is cdata.
+    local kind = type(position)
+    if (kind ~= "table" and kind ~= "cdata") or not (position.x and position.y and position.z) then
+        return nil
+    end
+    local point = vec3(position.x, position.y, position.z)
+    local reach = math.max(snap.MIN_REACH, tonumber(radius) or 0)
+    local ok, first, second, distance = pcall(map.findClosestRoad, point, reach)
+    local in_reach = ok and type(first) == "string" and first ~= ""
+    if not in_reach then
+        ok, first, second, distance = pcall(map.findClosestRoad, point)
+    end
+    if not ok or type(first) ~= "string" or first == "" then
+        return nil
+    end
+    if type(second) ~= "string" or second == "" then
+        second = nil
+    end
+    local near, far = snap.nearer_first(position, first, second, graph_nodes)
+    return near, far, tonumber(distance), in_reach
+end
+
+-- The sentence about the route points that had no road within reach (resolve_waypoint_names' third return:
+-- {index, distance} each, the distance missing when the point found no road at all).
+function snap.far_points_text(far, count)
+    local parts = {}
+    for index = 1, math.min(#far, snap.FAR_LISTED) do
+        local point = far[index]
+        parts[index] = point.distance
+            and string.format("point %d takes a road %.0f m away", point.index, point.distance)
+            or string.format("point %d has no road at all and is left out", point.index)
+    end
+    if #far > snap.FAR_LISTED then
+        parts[#parts + 1] = string.format("%d more", #far - snap.FAR_LISTED)
+    end
+    return string.format(
+        "AI route: %d of %d route point(s) have no road within reach: %s. The game's own race AI gives such a "
+        .. "race no AI path", #far, count, table.concat(parts, ", "))
+end
+
+-- Say it once per race. A race arms its AI many times (each staged qualifying release, each drag heat), always
+-- from the one route table it was prepared with, so that table stands for the race; held weakly, the note
+-- goes when the race does. It gates this log line and nothing else: what M.drive arms never reads it.
+snap.warned = setmetatable({}, {__mode = "k"})
+
+function snap.warn_far(race_route, far, count)
+    if #far == 0 or snap.warned[race_route] then
+        return
+    end
+    snap.warned[race_route] = true
+    log("W", LOG_TAG, snap.far_points_text(far, count))
+end
+
+-- How far (metres) the road node `name` lies beyond `finish` along the way from it to `beyond`, negative
+-- when it lies before the finish. nil when the node's position or that direction is not known.
+function snap.past_by(name, finish, beyond, graph_nodes)
+    local node = graph_nodes and graph_nodes[name]
+    if not (node and node.pos and finish and beyond) then
+        return nil
+    end
+    local dx, dy, dz = beyond.x - finish.x, beyond.y - finish.y, beyond.z - finish.z
+    local length = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if length < 0.01 then
+        return nil
+    end
+    return ((node.pos.x - finish.x) * dx + (node.pos.y - finish.y) * dy + (node.pos.z - finish.z) * dz) / length
+end
+
+-- The road ends to try, in this order, as an open route's last target, of the road found at `position`. The
+-- finish is the route's last point and `beyond` a point past it: together they say which way "past the line"
+-- is. The road's nearer end comes first, as for every route point; an end before the finish is never one, and
+-- an end less than snap.PAST_FINISH beyond it comes after the ones clear of the line. An end whose position is
+-- not known is kept: nothing says it is not past. nil when `position` has no road at all.
+function snap.ends_past(position, finish, beyond, graph_nodes)
+    local near, far = snap.road_ends(position, finish.r, graph_nodes)
+    if not near then
+        return nil
+    end
+    local clear, close = {}, {}
+    for _, name in ipairs({near, far}) do
+        local past = snap.past_by(name, finish, beyond, graph_nodes)
+        if past == nil or past >= snap.PAST_FINISH then
+            clear[#clear + 1] = name
+        elseif past > 0 then
+            close[#close + 1] = name
+        end
+    end
+    for _, name in ipairs(close) do
+        clear[#clear + 1] = name
+    end
+    return clear
+end
+
+-- The road nodes to try as an open route's last target, in order, over every place a road is looked for
+-- (snap.ends_past of each): every name once, and never `last`, the target the route already ends on. Second,
+-- whether any of the places had a road at all.
+function snap.finish_candidates(places, finish, beyond, last, graph_nodes)
+    local candidates, listed, any_road = {}, {[last] = true}, false
+    for _, position in ipairs(places) do
+        local ends = snap.ends_past(position, finish, beyond, graph_nodes)
+        any_road = any_road or ends ~= nil
+        for _, name in ipairs(ends or {}) do
+            if not listed[name] then
+                listed[name] = true
+                candidates[#candidates + 1] = name
+            end
+        end
+    end
+    return candidates, any_road
+end
+
+-- Resolve a race route (list of {pos = {x,y,z}, radius?}) to a de-duplicated list of navgraph WAYPOINT
+-- NAMES, GE-side (SPIKE #1, ADR-0036). The checkpoint names are race-internal ("Pathnode 3") and are not in
+-- the AI navgraph, so each route position becomes the road node the game's own race path would give it
+-- (the snap namespace above: the nearer end of the closest road). The lookup runs GE-side through the `map`
+-- global (the VE has no `map`; that also keeps the queued VE command trivial and crash-proof) and is
+-- pcall-guarded. Returns the names list (empty if `map` is unavailable -> the caller falls back to a span
+-- drive so the car still moves). NOTE: do NOT interpolate extra points between route nodes and snap them
+-- -- a straight-line interpolation lands off-road and findClosestRoad then jumps to unrelated roads,
 -- wrecking the route (tried, reverted). Tightening the lap-seam line needs the authored calcAIPath line
 -- (Etappe B), not denser navgraph snapping.
 -- Also returns the WORLD POSITION of each resolved waypoint (map.getMap().nodes[name].pos, the same
 -- lookup BeamNG's own race AI uses), 1:1 with the names -- the route checks measure the field against the
 -- real drive targets, not against the route points they came from. The position list is all-or-nothing: it
 -- comes back empty when any lookup fails, so a caller can only ever read a complete list or none at all.
---
--- KNOWN DEFECT, deliberately not fixed here (diagnosed 2026-08-09, engine-verified):
--- `map.findClosestRoad(pos)` returns the two endpoints of the closest EDGE -- `lua/ge/map.lua`
--- findClosestRoad ranks candidates by `pos:squaredDistanceToLineSegment(n1.pos, n2.pos)` and returns
--- `n1id, n2id` in the graph's own edge order, with NO relation to which endpoint is nearer to `pos`. We
--- keep `n1` unconditionally, so a route point lying near the far end of a long edge resolves to a drive
--- target up to a full edge length away -- on a start straight that is the ~100 m backwards jump the AI
--- were seen making. BeamNG's OWN race path builder does not do this: `gameplay/race/path.lua` computes
--- `xnorm = nodePos:xnormOnLine(a.pos, b.pos)` and swaps to `name_b` when `xnorm > 0.5`, i.e. it always
--- keeps the NEARER endpoint (and searches with `max(40, node.radius)` rather than the 200 m default).
---
--- It is left alone on purpose. The nearer-endpoint rule changes the resolved target of EVERY route point
--- on EVERY track, including the circuits the user has just confirmed good in game, and the symptom it
--- caused is already neutralised at the route's start by the geometric circuit.lead_skip (which now runs
--- for every route shape). What it does NOT cover is a mis-snap in the MIDDLE of a route -- lead_skip only
--- walks the front -- which would show as a short backwards jink mid-lap. Recommended follow-up: adopt the
--- xnorm swap plus the tighter search radius as its own item, with a before/after target diff on a real
--- track, so the change is inspected where its effect can actually be seen.
+-- And third, the route points that had no road within reach, as {index (into `route`), distance} each: the
+-- metres to the road the search without a limit gave them, or no distance when that found none either and
+-- the point is left out (as it always was).
 local function resolve_waypoint_names(route)
-    local names, positions = {}, {}
+    local names, positions, far = {}, {}, {}
     if type(map) ~= "table" or type(map.findClosestRoad) ~= "function" then
-        return names, positions
+        return names, positions, far
     end
-    local graph_nodes = nil
-    if type(map.getMap) == "function" then
-        local ok, graph = pcall(map.getMap)
-        graph_nodes = (ok and type(graph) == "table") and graph.nodes or nil
-    end
+    local graph_nodes = snap.graph_nodes()
     local positions_complete = graph_nodes ~= nil
-    for _, point in ipairs(route) do
-        -- A point that names its own road node (a custom track's road route, M.track_route) is that node: no snap,
-        -- so none of the endpoint mix-ups described above.
-        local ok, n1 = true, point.node
-        if type(n1) ~= "string" or not (graph_nodes and graph_nodes[n1]) then
-            local p = point.pos
-            ok, n1 = pcall(map.findClosestRoad, vec3(p.x, p.y, p.z))
+    for index, point in ipairs(route) do
+        -- A point that names its own road node (a custom track's road route, M.track_route) is that node: no
+        -- snap, so no choice between two ends either.
+        local name = point.node
+        if type(name) ~= "string" or not (graph_nodes and graph_nodes[name]) then
+            local _, distance, in_reach
+            name, _, distance, in_reach = snap.road_ends(point.pos, point.radius, graph_nodes)
+            if not in_reach then
+                far[#far + 1] = {index = index, distance = name and distance or nil}
+            end
         end
-        if ok and type(n1) == "string" and n1 ~= "" and names[#names] ~= n1 then
-            names[#names + 1] = n1
-            local node = graph_nodes and graph_nodes[n1]
+        if name and names[#names] ~= name then
+            names[#names + 1] = name
+            local node = graph_nodes and graph_nodes[name]
             if node and node.pos then
                 positions[#names] = {x = node.pos.x, y = node.pos.y, z = node.pos.z}
             else
@@ -770,7 +925,7 @@ local function resolve_waypoint_names(route)
     if not positions_complete then
         positions = {}
     end
-    return names, positions
+    return names, positions, far
 end
 
 -- The VE calls that give a car its driving parameters beyond aggression, as one "; "-joined list a drive
@@ -1088,18 +1243,25 @@ local function overshoot_position(nodes, distance)
 end
 
 -- Append the open-route finish-overshoot waypoint (snap variant): extrapolate OVERSHOOT_DISTANCE past
--- the finish along the final route segment, snap that ONE point to the navgraph, and append it once as
--- the final drive target -- so the AI crosses the finish line at speed and brakes only behind it
--- instead of stopping short of the last checkpoint's trigger radius. NOTE: this extrapolates exactly ONE
--- point BEHIND the finish -- it never interpolates between route nodes (see resolve_waypoint_names:
--- interpolated snapping wrecks the route; tried, reverted).
+-- the finish along the final route segment, take a road node there, and append it once as the final drive
+-- target -- so the AI crosses the finish line at speed and brakes only behind it instead of stopping
+-- short of the last checkpoint's trigger radius. NOTE: this extrapolates BEHIND the finish only -- it
+-- never interpolates between route nodes (see resolve_waypoint_names: interpolated snapping wrecks the
+-- route; tried, reverted).
 --
 -- This is the one target we INVENT rather than read off the route, so it is the one that can be
 -- unreachable -- and an unreachable target does not merely fail, it aborts the entire drive and leaves the
 -- car motionless for the whole race (circuit.reachable). It is therefore both distinct-checked and
--- reachability-checked; a failure doubles the distance and retries once, and a second failure means no
--- overshoot at all (logged) -- the AI then brake on the line, which is the pre-overshoot behaviour and
--- still a racing car rather than a parked one.
+-- reachability-checked. No usable node means no overshoot at all (logged) -- the AI then brake on their
+-- last route target, which is the pre-overshoot behaviour and still a racing car rather than a parked one.
+--
+-- It also has to lie PAST the finish, which the last route target need not: a route point takes the
+-- nearer end of its road, and for the finish that end is as often before the line as behind it. So a road
+-- end counts only when it lies beyond the finish (snap.ends_past), and a road is looked for in three places
+-- (snap.finish_candidates): OVERSHOOT_DISTANCE past the finish, twice that, and at the finish itself,
+-- whose road's other end is the node past the line when the nearer one is the node before it. Without
+-- this a finish early on a long road would leave the AI braking to a stop short of the line; when nothing
+-- qualifies and the last target is short of it, the `W` line below says by how much.
 local function append_overshoot_waypoint(names, route)
     if #names == 0 then
         return
@@ -1108,32 +1270,39 @@ local function append_overshoot_waypoint(names, route)
         return
     end
     local nodes = build_route_nodes(route)
-    local distance = OVERSHOOT_DISTANCE
-    for _ = 1, 2 do
-        local position = overshoot_position(nodes, distance)
-        if not position then
-            log("I", LOG_TAG, "no finish overshoot: route has no usable final segment")
-            return
-        end
-        local ok, name = pcall(map.findClosestRoad, vec3(position.x, position.y, position.z))
-        if not ok or type(name) ~= "string" or name == "" then
-            log("W", LOG_TAG, "no finish overshoot: navgraph snap behind the finish failed")
-            return
-        end
-        if name ~= names[#names] and circuit.reachable(names[#names], name) then
+    local finish = nodes[#nodes]
+    local beyond = overshoot_position(nodes, OVERSHOOT_DISTANCE)
+    if not beyond then
+        log("I", LOG_TAG, "no finish overshoot: route has no usable final segment")
+        return
+    end
+    local graph_nodes = snap.graph_nodes()
+    local last = names[#names]
+    local places = {beyond, overshoot_position(nodes, OVERSHOOT_DISTANCE * 2), finish}
+    local candidates, any_road = snap.finish_candidates(places, finish, beyond, last, graph_nodes)
+    for _, name in ipairs(candidates) do
+        if circuit.reachable(last, name) then
             names[#names + 1] = name
             log("I", LOG_TAG, string.format(
-                "finish overshoot waypoint '%s' (%.0f m past the finish)", name, distance))
+                "finish overshoot waypoint '%s' (%.0f m past the finish)", name,
+                snap.past_by(name, finish, beyond, graph_nodes) or OVERSHOOT_DISTANCE))
             return
         end
-        if name ~= names[#names] then
-            log("W", LOG_TAG, string.format(
-                "finish overshoot '%s' has no navgraph path from '%s'; retrying farther out",
-                name, tostring(names[#names])))
-        end
-        distance = distance * 2
+        log("W", LOG_TAG, string.format(
+            "finish overshoot '%s' has no navgraph path from '%s'; looking on", name, tostring(last)))
     end
-    log("I", LOG_TAG, "no usable navgraph node behind the finish; AI will brake on the line")
+    if not any_road then
+        log("W", LOG_TAG, "no finish overshoot: navgraph snap behind the finish failed")
+        return
+    end
+    local past = snap.past_by(last, finish, beyond, graph_nodes)
+    if past and past < 0 then
+        log("W", LOG_TAG, string.format(
+            "no road node past the finish: the AI brake on '%s', %.0f m short of the finish line",
+            tostring(last), -past))
+        return
+    end
+    log("I", LOG_TAG, "no usable navgraph node behind the finish; AI will brake on their last target")
 end
 
 -- Append the open-route finish-overshoot node (direct variant): one synthetic custom-map node
@@ -1241,7 +1410,9 @@ end
 
 -- The road node a gate's route passes through, or nil plus why it has none: the end of the gate's road that lies
 -- AHEAD of the gate along its heading, so the path into the next gate runs through this one. The road is the one
--- best aligned with the gate (map.findBestRoad), else the closest.
+-- best aligned with the gate (map.findBestRoad), else the closest. A gate without a heading has no "ahead" and
+-- takes the nearer end of its road, like any route point (snap.nearer_first); every gate the track editor
+-- builds has one.
 function road.node_of(gate, nodes)
     local p = gate.pos
     local position = vec3(p.x, p.y, p.z)
@@ -1263,7 +1434,7 @@ function road.node_of(gate, nodes)
         return nil, string.format("is %.0f m from the nearest road", distance)
     end
     if not second or not direction then
-        return first_name
+        return (snap.nearer_first(p, first_name, second and second_name or nil, nodes))
     end
     local ahead_first = (first.pos.x - p.x) * direction.x + (first.pos.y - p.y) * direction.y
     local ahead_second = (second.pos.x - p.x) * direction.x + (second.pos.y - p.y) * direction.y
@@ -2107,6 +2278,8 @@ function M.drive(cars, route, laps, params, closed, opts)
     params = type(params) == "table" and params or M.resolve_params(nil, nil)
     opts = type(opts) == "table" and opts or {}
     local lap_count = math.max(1, math.floor(tonumber(laps) or 1))
+    -- The table the caller handed in, before the closing repeat may be dropped from a copy of it.
+    local race_route = route
 
     -- A loop route scored as a SPRINT finishes on its own last node, not on the start/finish line, so its
     -- closing repeat goes before anything else reads the route: it decides the last drive target AND the
@@ -2176,10 +2349,12 @@ function M.drive(cars, route, laps, params, closed, opts)
         end
     else
         -- The drive targets are the SNAPPED navgraph nodes, so the leading-target check runs on their own
-        -- positions -- a snap can land a full edge away from the route point it came from, in EITHER
-        -- direction (see resolve_waypoint_names). Geometry, so it runs for every route shape -- and on a
-        -- sprint it is the only thing standing between a mis-snapped first target and a reversing AI.
-        local lap_names, lap_positions = resolve_waypoint_names(route)
+        -- positions -- a snap lands on the nearer end of the point's road, which is up to half that road's
+        -- length away and as often BEHIND the point as ahead of it (see the snap namespace). Geometry, so it
+        -- runs for every route shape -- and on a sprint it is the only thing standing between a first target
+        -- behind the field and a reversing AI.
+        local lap_names, lap_positions, far_points = resolve_waypoint_names(route)
+        snap.warn_far(race_route, far_points, #route)
         local skip = circuit.lead_skip(lap_positions, starts)
         per_lap = #lap_names
         -- No target positions means no progress trigger, so no window either: cap the supply at the race
