@@ -728,6 +728,7 @@ end
 local snap = {}
 
 snap.MIN_REACH = 40.0   -- metres: the game's own floor of the search around a race point
+snap.LISTED = 40        -- target names one log line spells out before it counts the rest
 snap.FAR_LISTED = 12    -- route points the `W` line about far roads spells out before it counts the rest
 -- How far (metres) beyond an open route's finish a road end should lie to be its last target. A car brakes
 -- to a stop ON its last target (measured against the engine, ADR-0036 amendment 2026-12-06 fact 5), so an
@@ -786,6 +787,26 @@ function snap.road_ends(position, radius, graph_nodes)
     end
     local near, far = snap.nearer_first(position, first, second, graph_nodes)
     return near, far, tonumber(distance), in_reach
+end
+
+-- One lap's drive targets as a log line, in the order they are driven (M.drive, once per arming): the
+-- line a wrong target is read off. The first snap.LISTED names are spelled out, the rest counted.
+function snap.targets_text(source, lap)
+    if source == "direct" then
+        return string.format("AI route targets (direct): %s to %s, the route's own points", tostring(lap[1]),
+            tostring(lap[#lap]))
+    elseif source ~= "navgraph-snap" then
+        return "AI route targets (span): none, the cars span the road network"
+    end
+    local shown = {}
+    for index = 1, math.min(#lap, snap.LISTED) do
+        shown[index] = tostring(lap[index])
+    end
+    local text = table.concat(shown, " > ")
+    if #lap > snap.LISTED then
+        text = string.format("%s (+%d more)", text, #lap - snap.LISTED)
+    end
+    return "AI route targets (snap): " .. text
 end
 
 -- The sentence about the route points that had no road within reach (resolve_waypoint_names' third return:
@@ -2395,6 +2416,7 @@ function M.drive(cars, route, laps, params, closed, opts)
     log("I", LOG_TAG, string.format(
         "AI route source=%s: %d node(s)/lap from %d route point(s), %d lap(s) -> %d total",
         source, per_lap, #route, lap_count, total))
+    log("I", LOG_TAG, snap.targets_text(source, seq.lap))
     -- The route ends, spelled out: the two things that decide the target list (how the race is SCORED vs.
     -- what the ROUTE looks like) plus the first and last target the AI actually get. A standing-still or
     -- reversing AI is diagnosable from this one line -- no guessing from the outside.
