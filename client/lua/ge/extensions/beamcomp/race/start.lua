@@ -701,18 +701,30 @@ local function encoded_size(value)
 end
 -- ===== end race distribution =============================================================
 
--- The host's serialized race definition for a file-less client (ADR-0039): only the normalized model a
--- relayed M.prepare needs -- start positions, checkpoints, meta. routePoints and the local prop paths are
--- omitted (the AI owner is always the host and parses locally; the prop content ships separately and the
--- consumer rebuilds race.props). Paired with the canonical locator the consumer keys its map guard +
--- display on. Plain serializable tables (ADR-0005); the race-blind server relays this verbatim.
+-- The fields of a parsed race that stay on the issuing machine. Everything else travels, so a field the parser
+-- adds later reaches a client without the race without anybody remembering it (ADR-0039 amendment 2026-12-09;
+-- scripts/dev/relay-parity compares both builds field by field).
+local RELAY_LOCAL_FIELDS = {
+    -- The issuer's prefab and cone file paths. A client without the race rebuilds them from the scenery it pulls
+    -- (race_from_distribution, ADR-0046); the cone source is the host's alone (ADR-0020).
+    props = true,
+    -- The issuer's race file and its folder: paths on its disk, read by nothing after the parse.
+    raceFile = true,
+    folder = true,
+}
+
+-- The host's serialized race definition for a client without the race (ADR-0039): the parsed model minus
+-- RELAY_LOCAL_FIELDS, paired with the canonical locator the consumer keys its map guard + display on. Plain
+-- serializable tables (ADR-0005); the race-blind server relays this verbatim.
 local function build_race_data(race, locator)
+    local model = {}
+    for field, value in pairs(race) do
+        if not RELAY_LOCAL_FIELDS[field] then
+            model[field] = value
+        end
+    end
     return {
-        race = {
-            startPositions = race.startPositions,
-            checkpoints = race.checkpoints,
-            meta = race.meta,
-        },
+        race = model,
         locator = {
             id = locator.id,
             displayName = locator.displayName,
@@ -825,9 +837,9 @@ function M.validate(payload)
 end
 
 -- Reconstruct the parsed race model + locator from the host's relayed definition (ADR-0039). The relay
--- carries geometry only, so the prop side the consumer owns is rebuilt here from whatever scenery this
--- client has already pulled for the race (ADR-0046); an empty list is fine and expected when the pull is
--- still in flight -- the props are loaded the moment it lands (init.handle_track_data). Cones stay
+-- carries the model without its local file paths, so the prop side the consumer owns is rebuilt here from
+-- whatever scenery this client has already pulled for the race (ADR-0046); an empty list is fine and expected when
+-- the pull is still in flight -- the props are loaded the moment it lands (init.handle_track_data). Cones stay
 -- host-only (BeamMP-synced, never spawned here). Guards the map -- the relayed coordinates are
 -- world-absolute and valid only on the race's own map, so a client elsewhere refuses rather than spawn at
 -- alien coordinates. Returns race, locator on success, or nil plus a reason.
