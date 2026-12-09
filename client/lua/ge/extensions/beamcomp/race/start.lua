@@ -1331,7 +1331,7 @@ function M.absorb_track(race_id, content)
     if type(race_id) ~= "string" or race_id == "" or type(content) ~= "table" then
         return {}
     end
-    local paths = prefab.materialize(content)
+    local paths = prefab.materialize(content, race_id)
     track_cache[race_id] = paths
     log("I", LOG_TAG, string.format("track '%s': pulled %d prefab(s), %d B",
         race_id, #content, encoded_size(content)))
