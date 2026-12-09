@@ -887,6 +887,14 @@ local function handle_race_start(payload)
             .. tostring(race.relayed) .. ") -- requesting it")
         send_to_server("trackNeed", {raceId = race.raceId})
     end
+    -- A player who races this track from the host's relay because he does not have it (or the relay test switch
+    -- says so, M.relay_test) reads it once, centred, at the start. Not for a custom track, which every client races
+    -- from the relay (ADR-0069); a re-grid or an in-place update never comes through here. A warning raised later in
+    -- this handler (no suitable car, the AI load) takes the one message line over, and is the more important one.
+    if race.relayed == race_start.RELAYED.MISSING or race.relayed == race_start.RELAYED.TEST then
+        log("I", RACE_LOG_TAG, "start notice: track received from the host (" .. race.relayed .. ")")
+        notice.say("Track received from the host", "info")
+    end
     M.state.marker_warned = false
     -- Mute BeamMP's spawn notifications for the spawn burst: the host's ~14 synced cones would
     -- otherwise flood every other client's notification list (ADR-0020 finding #2b). Armed on every
