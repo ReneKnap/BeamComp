@@ -280,7 +280,7 @@ local DASH_REFRESH_SETTLE = 0.75
 -- beammp-client-mod-cache-stale). Bump when shipping a client-visible fix that needs an in-game re-test.
 -- A release build carries its version; a test build between releases appends what it adds
 -- (0.10.0-<item>-r1), so the log names the build being tested.
-local BUILD_MARKER = "0.10.0-airacing-r2/2026-12-08"
+local BUILD_MARKER = "0.10.0-relayparity-r1/2026-12-09"
 
 -- Speed (m/s) at or below which a car counts as STOPPED. One number, deliberately shared by the only two
 -- questions in this mod that ask it, so the two can never drift apart (user decision 2026-09-03, "dann ist
@@ -382,6 +382,7 @@ M.state = {
     ai_config = nil,          -- host only: relayed AI difficulty/vehicle config {preset, car, params} (ADR-0036 Etappe B), or nil
     ai_policy = nil,          -- host only: the vehicle policy used for the AI car chain (ADR-0032), kept so a quali re-grid can re-spawn fresh AI (ADR-0041), or nil
     ai_custom_map = nil,      -- host only: true while the script-variant custom race navgraph is live (ADR-0036 Step-3b); teardown restores the real one
+    relay_test = false,       -- the relay test switch (M.relay_test, typed into the GE console): this client treats every race but a custom track as not installed, so it races from the host's relay and pulls the scenery through the server (ADR-0039 amendment 2026-12-09). A test aid for one machine. Its literal false is also what a GE Lua reload leaves (ADR-0052), and nothing writes it to disk, so it never outlives the session it was typed in
 
     ai_window = nil,          -- host only: per-AI rolling-route-window state keyed by AI id (race/ai.lua owns the shape; this module owns the storage, like ai_cars). Present only while a route is longer than one block; race/ai.lua M.step_window tops each car up from it. nil off-race / on a non-host
     ai_probe = nil,           -- host only: the race's one question to an AI car about what it was armed with (race/ai.lua M.arm_driving_probe owns the shape, M.aidrive the storage), from the race's first ai.drive until the race is torn down; its presence is what keeps a later arm of the same race from asking again. nil off-race / on a non-host. Safe to lose on a GE Lua reload (ADR-0052): the reload tears the race down, and a late answer finds nothing to land in
@@ -794,7 +795,7 @@ local function handle_race_start(payload)
     -- standing), and it must not reach into a race either way.
     M.gridcam.leave("race")
 
-    local race, reason = race_start.prepare(payload)
+    local race, reason = race_start.prepare(payload, {relay_test = M.state.relay_test})
     if not race then
         log("W", RACE_LOG_TAG, "raceStart ignored: " .. tostring(reason))
         guihooks.trigger("toastrMsg", {
@@ -882,7 +883,17 @@ local function handle_race_start(payload)
     -- duplicate request is harmless (the server dedupes on its waiting set), and a client that has the
     -- track never gets here at all. A custom track is raced from the relay everywhere and has no scenery.
     if race.relayed and #(race.prefabFiles or {}) == 0 and not M.customtrack.is_custom_id(race.raceId) then
+        log("I", LOG_TAG, "track '" .. tostring(race.raceId) .. "' raced from the relay without its scenery ("
+            .. tostring(race.relayed) .. ") -- requesting it")
         send_to_server("trackNeed", {raceId = race.raceId})
+    end
+    -- A player who races this track from the host's relay because he does not have it (or the relay test switch
+    -- says so, M.relay_test) reads it once, centred, at the start. Not for a custom track, which every client races
+    -- from the relay (ADR-0069); a re-grid or an in-place update never comes through here. A warning raised later in
+    -- this handler (no suitable car, the AI load) takes the one message line over, and is the more important one.
+    if race.relayed == race_start.RELAYED.MISSING or race.relayed == race_start.RELAYED.TEST then
+        log("I", RACE_LOG_TAG, "start notice: track received from the host (" .. race.relayed .. ")")
+        notice.say("Track received from the host", "info")
     end
     M.state.marker_warned = false
     -- Mute BeamMP's spawn notifications for the spawn burst: the host's ~14 synced cones would
@@ -4175,8 +4186,9 @@ local function handle_track_probe(payload)
     if type(payload) ~= "table" or type(payload.raceId) ~= "string" then
         return
     end
-    if race_start.needs_track(payload.raceId) then
-        log("I", LOG_TAG, "track '" .. payload.raceId .. "' not installed here -- requesting it")
+    if race_start.needs_track(payload.raceId, M.state.relay_test) then
+        log("I", LOG_TAG, "track '" .. payload.raceId .. "' not installed here"
+            .. (M.state.relay_test and " (relay test switch)" or "") .. " -- requesting it")
         send_to_server("trackNeed", {raceId = payload.raceId})
     end
 end
@@ -4209,18 +4221,45 @@ local function handle_track_data(payload)
     if not race or not race.relayed or race.raceId ~= payload.raceId then
         return
     end
-    if M.state.prop_names and #M.state.prop_names > 0 then
-        return  -- already spawned (a re-sent blob, or a second race on the same track)
+    if #(race.prefabFiles or {}) > 0 then
+        return  -- the statics stood with the race already (a re-sent blob, or a second race on the same track)
     end
     local files = race_start.track_prefabs(payload.raceId, race.direction)
     if #files == 0 then
         return
     end
-    -- Never the prop owner here: a client that lacks the files is never the host, so no cones are kept
-    -- (they are BeamMP-synced from the host, ADR-0020) and there is no cone source to spawn.
+    -- Statics only, never the cones: a client that lacks the files is never the host, so they are BeamMP-synced
+    -- from the host (ADR-0020). A host under the relay test switch spawned its prop vehicles from its own files at
+    -- the start (race_start host_prop_vehicle_sources), which is why the names are added to what stands.
     race.prefabFiles = files
-    M.state.prop_names = props.load(files, false, {})
+    local names = props.load(files, false, {})
+    M.state.prop_names = M.state.prop_names or {}
+    for _, name in ipairs(names) do
+        M.state.prop_names[#M.state.prop_names + 1] = name
+    end
     log("I", LOG_TAG, string.format("track '%s': spawned %d late prefab(s)", payload.raceId, #files))
+end
+
+-- The relay test switch (ADR-0039 amendment 2026-12-09), typed into the GE console: beamcomp_init.relay_test(true)
+-- makes this client treat every race but a custom track as not installed. It then races from the host's relay,
+-- pulls the scenery through the server (trackNeed -> trackFetch -> trackUpload -> trackData) and shows the
+-- start notice, exactly as a friend without the track does -- on one machine. It stays the issuer: its verdict and
+-- its answer to a trackFetch still read its own files, and as the host it still spawns the prop vehicles.
+-- beamcomp_init.relay_test(false) ends it; anything else reports it. M.state only, so a GE Lua reload ends it.
+function M.relay_test(on)
+    if type(on) ~= "boolean" then
+        log("I", RACE_LOG_TAG, "relay test switch is " .. (M.state.relay_test and "on" or "off")
+            .. "; beamcomp_init.relay_test(true) or (false) sets it")
+        return M.state.relay_test
+    end
+    M.state.relay_test = on
+    if on then
+        log("I", RACE_LOG_TAG, "relay test switch on: every race but a custom track counts as not installed here, "
+            .. "so it is built from the host's relay and its scenery is pulled through the server")
+    else
+        log("I", RACE_LOG_TAG, "relay test switch off: races installed here are parsed here again")
+    end
+    return on
 end
 -- ===== end the on-demand scenery pull ====================================================
 

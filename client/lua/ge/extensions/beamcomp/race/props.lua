@@ -91,7 +91,9 @@ end
 -- (race/prefab.lua) so it never instantiates a cone vehicle -- prevention, not spawn-then-delete.
 -- `cone_files` is the host-only quickrace cone source (ADR-0025): a separate track prefab whose cone
 -- vehicles the host spawns from a cones-only copy (so it does not re-spawn the track's statics/spheres);
--- empty for missions, whose cones ride inside `prefab_files`. Non-hosts never spawn it.
+-- empty for missions, whose cones ride inside `prefab_files` -- except on a host under the relay test switch, whose
+-- statics come from the scenery pull and whose mission prefabs are handed here for their cones
+-- (race/start.lua host_prop_vehicle_sources). Non-hosts never spawn it.
 -- Returns the list of prefab names spawned (for prefab cleanup), the list of kept cone vehicle ids
 -- (empty unless host; for cone cleanup), the list of kept powered-prop vehicle ids (the grinders --
 -- empty unless host, ADR-0020 amendment), and the pre-load vehicle snapshot AS STRING KEYS, which the
@@ -179,7 +181,7 @@ function M.load(prefab_files, keep_cones, cone_files)
             pcall(removePrefab, name)
             local dest_ext = file:find("%.prefab%.json$") and ".prefab.json" or ".prefab"
             local cones_file = CONES_TMP_PREFIX .. i .. dest_ext
-            if prefab.write_cones_only(file, cones_file) then
+            if prefab.write_cones_only(file, cones_file, MAX_CONE_VEHICLES) then
                 local ok, obj = pcall(spawnPrefab, name, cones_file, "0 0 0", "0 0 1", "1 1 1")
                 if ok and obj then
                     spawned[#spawned + 1] = name

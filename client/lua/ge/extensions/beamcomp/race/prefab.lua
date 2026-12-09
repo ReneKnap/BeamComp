@@ -208,10 +208,10 @@ function M.statics_content(prefab_file)
     return {format = "legacy", content = raw}
 end
 
--- Keep only the SimGroup container line and the cone-vehicle lines of a JSONL prefab; drop the
--- statics/decals/everything else. The inverse of write_statics_only. Returns the kept lines and the
--- cone count. A bad line decodes to nil and is dropped (pcall is the boundary).
-local function filter_jsonl_cones(raw)
+-- Keep only the SimGroup container line and the cone-vehicle lines of a JSONL prefab, at most `max_cones`
+-- of those (nil: all); drop the statics/decals/everything else. The inverse of write_statics_only. Returns the
+-- kept lines and the cone count. A bad line decodes to nil and is dropped (pcall is the boundary).
+local function filter_jsonl_cones(raw, max_cones)
     local kept = {}
     local cones = 0
     for line in (raw .. "\n"):gmatch("(.-)\n") do
@@ -221,7 +221,7 @@ local function filter_jsonl_cones(raw)
             if ok and type(obj) == "table" then
                 if obj.class == SIMGROUP_OBJECT_CLASS then
                     kept[#kept + 1] = trimmed
-                elseif is_cone_object(obj) then
+                elseif is_cone_object(obj) and (not max_cones or cones < max_cones) then
                     kept[#kept + 1] = trimmed
                     cones = cones + 1
                 end
@@ -289,21 +289,33 @@ local function filter_legacy_cones(raw)
 end
 
 -- Where shipped statics content is written on a file-less client before spawning (ADR-0039). BeamNG temp
--- vpaths, overwritten each load -- no cleanup needed (mirrors the STATICS/CONES temp prefixes in props.lua).
+-- vpaths -- no cleanup needed (mirrors the STATICS/CONES temp prefixes in props.lua). Unlike those, a file here is
+-- read again for every later race on the same track (race/start.lua keeps the paths for the session), so each
+-- race's files carry the race in their name: most missions call theirs mainPrefab.prefab.json, and one shared
+-- name let the next track's pull overwrite this one's barriers.
 local DIST_TMP_PREFIX = "/temp/beamcomp_dist_"
+
+-- The part of a materialized file name that keeps one race's scenery apart from another's: the race key with
+-- everything but letters, digits, `-` and `_` turned into `_`.
+local function file_key(key)
+    return (tostring(key):gsub("[^%w%-_]", "_"))
+end
 
 -- Materialize the host's shipped statics content to temp vpaths so a file-less client can spawn the
 -- race's barriers/signs without the local files (ADR-0039). `content_list` is the relayed prefabContent:
--- {name, format, content} per prefab. Writes each under the source basename (so the caller's direction
--- filter still selects the forward/reverse copy) and returns the written vpaths. Best-effort: an entry
--- that cannot be written is skipped and logged -- geometry is independent, so a missing barrier never
--- blocks the race. The caller spawns these via props.load exactly like local prefab paths.
+-- {name, format, content} per prefab; `key` names the race it belongs to. Writes entry i as
+-- <prefix><key>_<i>_<name>: the source basename stays last, so the caller's direction filter still selects the
+-- forward/reverse copy, and the race and the position keep two tracks -- or two nested prefabs of one track with
+-- the same basename -- from sharing a file. Returns the written vpaths. Best-effort: an entry that cannot be
+-- written is skipped and logged -- geometry is independent, so a missing barrier never blocks the race. The
+-- caller spawns these via props.load exactly like local prefab paths.
 --
 -- Trust model: the content is written verbatim and then spawned, so the host could ship arbitrary prefab
 -- objects. This is within BeamComp's threat model -- the issuer is an admin-gated /race owner on a private
 -- friend server who can already spawn arbitrary synced vehicles (cones). `name` is the source basename
--- with no path separators (build_prefab_content uses `[^/]+$`), so the temp path cannot be traversed out.
-function M.materialize(content_list)
+-- with no path separators (build_prefab_content uses `[^/]+$`) and the key keeps none either, so the temp path
+-- cannot be traversed out.
+function M.materialize(content_list, key)
     if type(writeFile) ~= "function" then
         log("W", LOG_TAG, "writeFile unavailable -- cannot materialize distributed prefabs")
         return {}
@@ -312,11 +324,12 @@ function M.materialize(content_list)
         return {}
     end
 
+    local prefix = DIST_TMP_PREFIX .. file_key(key) .. "_"
     local paths = {}
-    for _, entry in ipairs(content_list) do
+    for index, entry in ipairs(content_list) do
         if type(entry) == "table" and type(entry.name) == "string"
             and type(entry.content) == "string" then
-            local dest = DIST_TMP_PREFIX .. entry.name
+            local dest = prefix .. index .. "_" .. entry.name
             if writeFile(dest, entry.content) then
                 paths[#paths + 1] = dest
             else
@@ -331,10 +344,13 @@ end
 
 -- Write a cones-only copy of `prefab_file` to `dest_file`: only the cone prop-vehicle objects (plus
 -- the SimGroup wrapper), everything else dropped. Format is chosen by extension -- JSONL for
--- `.prefab.json`, legacy TorqueScript otherwise (ADR-0025). Returns true on success, false (logged) if
--- the file cannot be read/written or has no cones to keep. The host spawns `dest_file` so the
--- quickrace cones exist once and BeamMP syncs them, without re-spawning the track's statics.
-function M.write_cones_only(prefab_file, dest_file)
+-- `.prefab.json`, legacy TorqueScript otherwise (ADR-0025). A JSONL copy keeps at most `max_cones` of them,
+-- the cap the host's capped mission copy has (write_capped, ADR-0020 amendment); a JSONL cone source is a
+-- mission prefab spawned by a host under the relay test switch (race/start.lua host_prop_vehicle_sources), no
+-- shipped quickrace track has one. Returns true on success, false (logged) if the file cannot be read/written
+-- or has no cones to keep. The host spawns `dest_file` so the cones exist once and BeamMP syncs them, without
+-- re-spawning the track's statics.
+function M.write_cones_only(prefab_file, dest_file, max_cones)
     if type(readFile) ~= "function" or type(writeFile) ~= "function" then
         log("W", LOG_TAG, "readFile/writeFile unavailable -- cannot filter prefab")
         return false
@@ -348,7 +364,7 @@ function M.write_cones_only(prefab_file, dest_file)
 
     local kept, cones
     if prefab_file:find("%.prefab%.json$") then
-        kept, cones = filter_jsonl_cones(raw)
+        kept, cones = filter_jsonl_cones(raw, max_cones)
     else
         kept, cones = filter_legacy_cones(raw)
     end
