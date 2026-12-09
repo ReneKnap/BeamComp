@@ -13,6 +13,10 @@ import { installDom } from '../lib/dom.mjs';
 import { assertParity } from './setup.scenarios.mjs';
 import { assertBuildersMatch, assertTipsMatch } from './setup.logic.mjs';
 import { assertEveryFieldGuarded, assertStylesheetVerbatim, assertTipKeysBothWays } from './setup.checks.mjs';
+import {
+    assertCopyRules, assertStagedGridSeesSwitches, assertSwitchesRideTheRequest, assertSwitchRows,
+    assertUntouchedSendsNothing,
+} from './setup.airacing.mjs';
 
 await installDom();
 
@@ -20,7 +24,76 @@ const SETUP = '/ui/modules/apps/BeamCompSetup';
 
 const parity = name => options => assertParity(name, options);
 
+// The two AI driving switches added after the port (ADR-0036 amendment 2026-12-06): what they send, what the form
+// keeps of them, and that the parity suite's filter for their two rows hides nothing else.
+const AI_SWITCH_MUTATIONS = [
+    {
+        what: 'an untouched Racing mode is sent as off',
+        file: `${SETUP}/form.js`,
+        find: "    if (!isAiSwitchOn(form, 'aiRacing')) {",
+        replace: "    if (isAiSwitchOn(form, 'aiRacing')) {",
+        check: assertBuildersMatch,
+    },
+    {
+        what: 'an untouched Off-road style is sent as on',
+        file: `${SETUP}/form.js`,
+        find: "    if (isAiSwitchOn(form, 'aiOffroad')) {",
+        replace: "    if (!isAiSwitchOn(form, 'aiOffroad')) {",
+        check: assertUntouchedSendsNothing,
+    },
+    {
+        what: 'Racing mode opens unticked for a form that never heard of it',
+        file: `${SETUP}/form.js`,
+        find: 'export const AI_SWITCH_DEFAULTS = { aiRacing: true, aiOffroad: false };',
+        replace: 'export const AI_SWITCH_DEFAULTS = { aiRacing: false, aiOffroad: false };',
+        check: assertSwitchRows,
+    },
+    {
+        what: 'a switch back on its default stays in the form',
+        file: `${SETUP}/panel.js`,
+        find: '        if (isOn === AI_SWITCH_DEFAULTS[field]) {\n            delete panel.form[field];\n            return;\n        }\n',
+        replace: '',
+        check: assertSwitchesRideTheRequest,
+    },
+    {
+        what: 'unticking Racing mode never reaches the form',
+        file: `${SETUP}/AiAdvanced.vue`,
+        find: "@change=\"event => panel.setAiSwitch('aiRacing', event.target.checked)\"",
+        replace: "@change=\"event => panel.setAiSwitch('aiRacing', true)\"",
+        check: assertSwitchesRideTheRequest,
+    },
+    {
+        what: 'Off-road style moved after the build is not seen by the staged-grid note',
+        file: `${SETUP}/AiAdvanced.vue`,
+        find: "@change=\"event => panel.setAiSwitch('aiOffroad', event.target.checked)\"",
+        replace: "@change=\"event => panel.setAiSwitch('aiOffroad', false)\"",
+        check: assertStagedGridSeesSwitches,
+    },
+    {
+        what: 'a third row in the Advanced block slips past the parity filter',
+        file: `${SETUP}/AiAdvanced.vue`,
+        find: '<span>Off-road style</span></label>',
+        replace: '<span>Off-road style</span></label>\n        <label class="bc-row bc-check"><input type="checkbox"><span>Launch control</span></label>',
+        check: parity('a restore fills the form once, cleans what an old build left, and arms the autosave'),
+    },
+    {
+        what: 'the Skill help is the old text again',
+        file: `${SETUP}/helpText.js`,
+        find: "    aiSkill: 'How well they take corners and how quickly they make room for a car beside them, 0 to 1. '\n        + 'Empty uses the value from the difficulty setting.',",
+        replace: "    aiSkill: 'How cleanly and quickly they drive, 0 to 1. Empty uses the value from the difficulty setting.',",
+        check: assertTipsMatch,
+    },
+    {
+        what: 'a help text of the switches gets a dash',
+        file: `${SETUP}/helpText.js`,
+        find: "aiOffroad: 'For races mainly on rough ground: they ease off less when the wheels slip.',",
+        replace: "aiOffroad: 'For races mainly on rough ground -- they ease off less when the wheels slip.',",
+        check: assertCopyRules,
+    },
+];
+
 const MUTATIONS = [
+    ...AI_SWITCH_MUTATIONS,
     {
         what: 'the race request builds its keys in another order',
         file: `${SETUP}/form.js`,

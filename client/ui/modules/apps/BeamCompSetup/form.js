@@ -71,6 +71,16 @@ export function freshForm() {
     };
 }
 
+// The two driving switches of the Advanced block, and what each is while the form does not hold it (ADR-0036
+// amendment 2026-12-06). The form stores only a deviation, like trackRoute: an untouched panel, and a session blob or
+// preset from before the switches, read as the default and send nothing.
+export const AI_SWITCH_DEFAULTS = { aiRacing: true, aiOffroad: false };
+
+// Whether one of those switches is on in `form`. Anything but a boolean is the default.
+export function isAiSwitchOn(form, field) {
+    return typeof form[field] === 'boolean' ? form[field] : AI_SWITCH_DEFAULTS[field];
+}
+
 // A saved preset persists the whole form but tourBase (ADR-0037 amendments 2026-07-18 R2 and 2026-11-11): tourBase
 // records what the SERVER ran when this form last lined up with it, which says nothing about a saved setup, and a
 // preset carrying it could make its own tournament settings look like a server change the form follows.
@@ -230,6 +240,13 @@ function aiOverrides(form) {
     }
     if (form.aiAvoid) {
         params.avoid = true;
+    }
+    // Only a switch that left its default is sent: the owner's resolver reads an absent one as that default.
+    if (!isAiSwitchOn(form, 'aiRacing')) {
+        params.racing = false;
+    }
+    if (isAiSwitchOn(form, 'aiOffroad')) {
+        params.offroad = true;
     }
     if (form.aiRoute) {
         params.route = form.aiRoute;

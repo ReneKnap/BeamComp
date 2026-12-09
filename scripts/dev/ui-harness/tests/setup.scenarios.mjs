@@ -1,7 +1,8 @@
 // Scenarios of the setup panel, written once and run against both the Angular original and the Vue port. Each returns
 // a transcript: at every checkpoint the visible text, every visible element with the state a player sees (classes,
 // input values and placeholders, checked and disabled), and the GE payloads sent since the previous checkpoint. The
-// parity test compares the two transcripts line by line; nothing is normalised.
+// parity test compares the two transcripts line by line; nothing is normalised but the two differences by design
+// named below.
 //
 // The two DOMs are found the same way on both sides: by the text a player reads (a row's label, a button's caption,
 // an option's name), never by an index into one side's markup.
@@ -12,6 +13,27 @@ import { mountAngularApp } from '../lib/angular.mjs';
 import { mountVueApp } from '../lib/vue.mjs';
 
 const APP = 'BeamCompSetup';
+
+// ----- What differs by design ---------------------------------------------------------------------------------------
+// The Advanced AI block changed after the port (feature ai-racing-mode, ADR-0036 amendment 2026-12-06), and the
+// transcripts leave out exactly that, on both sides alike:
+//   * its two new switches, Racing mode and Off-road style: their rows are in no element list, no text list and no
+//     hover walk;
+//   * the Skill row's help text, which says what Skill does now: the hover walk names the row instead of the text.
+// setup.airacing.test.mjs holds both on the port, and setup.parity.test.mjs tests this filter.
+export const ADDED_ROWS = ['Racing mode', 'Off-road style'];
+export const CHANGED_TIP_ROWS = ['Skill'];
+
+// The label of the row an element is or sits in: the text of the row's own span, '' outside a row.
+function rowLabelOf(element) {
+    const row = element.closest('.bc-row');
+    const label = row && row.querySelector(':scope > span');
+    return label ? label.textContent.replace(/\s+/g, ' ').trim() : '';
+}
+
+function isAddedAfterPort(element) {
+    return ADDED_ROWS.includes(rowLabelOf(element));
+}
 
 // ----- Fixtures, shaped like GE's pushes ---------------------------------------------------------------------------
 
@@ -222,13 +244,21 @@ function elementState(element) {
 }
 
 // From the panel's root down: the Vue host wraps the app in the game's mod-component root, the Angular slot does not.
-// After an unmount there is nothing to see.
-export function snapshot(driver) {
+// After an unmount there is nothing to see. The rows added after the port are left out (ADDED_ROWS); `keepAdded` is
+// for the test of that filter.
+export function snapshot(driver, { keepAdded = false } = {}) {
     const root = driver.query('.bc-setup');
     if (!root) {
         return [];
     }
-    return [root, ...root.querySelectorAll('*')].filter(element => !isHidden(element, driver.host)).map(elementState);
+    return [root, ...root.querySelectorAll('*')]
+        .filter(element => !isHidden(element, driver.host) && (keepAdded || !isAddedAfterPort(element)))
+        .map(elementState);
+}
+
+// The visible texts without the captions of the rows added after the port.
+export function comparedTexts(driver) {
+    return driver.texts().filter(text => !ADDED_ROWS.includes(text));
 }
 
 export const HEARTBEAT = 'if beamcomp_init then beamcomp_init.note_setup_alive() end';
@@ -253,7 +283,7 @@ function recorder(driver) {
         log,
         checkpoint(label, extra = {}) {
             const calls = splitHeartbeats(world.lua.slice(luaSeen));
-            log.push({ label, texts: driver.texts(), dom: snapshot(driver), ...calls, ...extra });
+            log.push({ label, texts: comparedTexts(driver), dom: snapshot(driver), ...calls, ...extra });
             luaSeen = world.lua.length;
         },
     };
@@ -272,14 +302,28 @@ export function lastArgument(world, fn) {
     return call.slice(prefix.length, -2).replace(/\\(['\\])/g, '$1');
 }
 
+// The help text on screen for a hovered anchor, '(none)' when no box shows. A help text changed after the port
+// (CHANGED_TIP_ROWS) still has to show; only its words are not compared, so the row is named in their place.
+function shownTip(driver, anchor) {
+    const box = driver.query('.bc-setup > .bc-tip');
+    if (!box || box.style.display !== 'block') {
+        return '(none)';
+    }
+    const row = rowLabelOf(anchor);
+    return CHANGED_TIP_ROWS.includes(row) ? `(the ${row} row's help, changed after the port)` : box.textContent;
+}
+
 // Every hover-help anchor in document order (bc-setup-tip on the original, v-bc-tip on the port), and for each one a
-// player can reach: the text shown after the deliberate rest.
+// player can reach: the text shown after the deliberate rest. The rows added after the port are passed over.
 async function hoverEveryTip(driver) {
     const anchors = driver.side === 'angular'
         ? driver.queryAll('[bc-setup-tip]')
         : driver.queryAll('*').filter(element => Object.hasOwn(element, 'bcTip'));
     const seen = [];
     for (const anchor of anchors) {
+        if (isAddedAfterPort(anchor)) {
+            continue;
+        }
         if (isHidden(anchor, driver.host)) {
             seen.push(`${elementState(anchor)} (hidden)`);
             continue;
@@ -289,8 +333,7 @@ async function hoverEveryTip(driver) {
         await fireEvent(driver, anchor, new win.MouseEvent('mouseover', { bubbles: true }));
         await fireEvent(driver, anchor, new win.MouseEvent('mouseenter', { bubbles: false }));
         await driver.advance(1200);
-        const box = driver.query('.bc-setup > .bc-tip');
-        seen.push(`${elementState(anchor)}: ${box && box.style.display === 'block' ? box.textContent : '(none)'}`);
+        seen.push(`${elementState(anchor)}: ${shownTip(driver, anchor)}`);
         await fireEvent(driver, anchor, new win.MouseEvent('mouseout', { bubbles: true }));
         await fireEvent(driver, anchor, new win.MouseEvent('mouseleave', { bubbles: false }));
     }

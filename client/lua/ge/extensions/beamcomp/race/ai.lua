@@ -2,9 +2,10 @@
 --
 -- Lives at lua/ge/extensions/beamcomp/race/ai.lua inside the client mod zip. Target: client GE
 -- (LuaJIT 5.1). Stateless and reload-safe: this module holds no file-scope mutable state -- the caller
--- (init.lua) owns the tracked AI-car list, the remote id sets and the rolling-route-window store in its
--- M.state and passes them back in, exactly like race/cones.lua. (M.state itself does not survive a GE
--- Lua reload -- see its header in init.lua; what makes this module reload-safe is holding nothing.)
+-- (init.lua) owns the tracked AI-car list, the remote id sets, the rolling-route-window store and the
+-- driving probe in its M.state and passes them back in, exactly like race/cones.lua. (M.state itself does
+-- not survive a GE Lua reload -- see its header in init.lua; what makes this module reload-safe is holding
+-- nothing.)
 --
 -- An AI opponent is "a cone that drives itself" (ADR-0036): only the race owner (the /race issuer,
 -- flagged with aiSlots in its raceStart) spawns the AI cars, BeamMP propagates them to every other
@@ -41,19 +42,28 @@ local AI_MODEL = "etk800"
 
 -- Difficulty presets (ADR-0036 Etappe B): each maps to BeamNG `ai` driving parameters. The default
 -- (medium) keeps the proof's defensive 0.6 aggression. rubberband is OFF in every preset -- a catch-up
--- band is only enabled by an explicit airubber= override, never by a preset. aggression is the proven
--- knob; skill/rubberband/avoidCars are layered as guarded VE calls (spike, see optional_param_calls).
+-- band is only enabled by an explicit airubber= override, never by a preset. Every preset drives in the
+-- game's racing mode and without the off-road style (ADR-0036 amendment 2026-12-06); what each value sets
+-- on the car is trailing_calls' business.
 local PRESETS = {
-    easy = {aggression = 0.35, skill = 0.5, rubberband = 0, avoidCars = true},
-    medium = {aggression = 0.6, skill = 0.75, rubberband = 0, avoidCars = true},
-    hard = {aggression = 0.95, skill = 1.0, rubberband = 0, avoidCars = true},
+    easy = {
+        aggression = 0.35, skill = 0.5, rubberband = 0, avoidCars = true, racing = true, offroad = false,
+    },
+    medium = {
+        aggression = 0.6, skill = 0.75, rubberband = 0, avoidCars = true, racing = true, offroad = false,
+    },
+    hard = {
+        aggression = 0.95, skill = 1.0, rubberband = 0, avoidCars = true, racing = true, offroad = false,
+    },
 }
 local DEFAULT_PRESET = "medium"
 
 -- Resolve the effective AI driving parameters for a race (ADR-0036 Etappe B + Step-3b). Precedence per
 -- parameter: explicit ai*= override (config.params) -> the named preset (config.preset) -> the aiRace
 -- content defaults (content_defaults, only when no preset was given) -> the built-in default preset.
--- Returns {aggression, skill, rubberband, avoidCars, route} the drive command reads. `route` selects the AI
+-- Returns {aggression, skill, rubberband, avoidCars, racing, offroad, route} the drive command reads.
+-- `racing` puts the cars into the game AI's racing mode (airacing=on|off, on unless switched off), `offroad`
+-- gives them its off-road drive style (aioffroad=on|off, off unless switched on). `route` selects the AI
 -- route variant (airoute=snap|direct, default "snap"): "snap" snaps the route onto the road navgraph (the
 -- default), "direct" drives the exact authored line via a per-race custom navgraph (off-road capable).
 function M.resolve_params(config, content_defaults)
@@ -65,6 +75,8 @@ function M.resolve_params(config, content_defaults)
         skill = preset.skill,
         rubberband = preset.rubberband,
         avoidCars = preset.avoidCars,
+        racing = preset.racing,
+        offroad = preset.offroad,
         route = "snap",
     }
     -- With no explicit preset, let the content's authored defaults fill the two knobs it carries.
@@ -95,10 +107,43 @@ function M.resolve_params(config, content_defaults)
     if overrides.avoid ~= nil then
         params.avoidCars = overrides.avoid
     end
+    -- Only a boolean moves one of the two switches: an absent value is the preset's, which is how a request
+    -- from before them, an untouched panel and a typed /race without the token all read.
+    if type(overrides.racing) == "boolean" then
+        params.racing = overrides.racing
+    end
+    if type(overrides.offroad) == "boolean" then
+        params.offroad = overrides.offroad
+    end
     if overrides.route == "snap" or overrides.route == "direct" then
         params.route = overrides.route
     end
     return params
+end
+
+-- (public) What a skill value sets on the game AI, as {skill, edgeDist, turnForceCoef, awarenessForceCoef},
+-- or nil without a skill. The formula of the game's own race missions (flowgraph node gameplay/race/
+-- raceAiParameters.lua, fed by an aiRace mission's racerSkill) minus its per-driver random term: every AI of
+-- a race gets the same values. The ONE place the formula lives; the drive command sends what this returns and
+-- the per-race log line prints it.
+--   skill              -- the value the formula ran on: the input held to 0..1, as the node holds it.
+--   edgeDist           -- metres kept from the road's edge. Read by nothing in 0.40.6's lua/vehicle/ai.lua;
+--                         sent because the missions send it.
+--   turnForceCoef      -- how hard the planner pulls the line into a curve (engine default 2).
+--   awarenessForceCoef -- how fast the car moves aside for one beside it (engine default 0.25).
+function M.skill_parameters(skill)
+    local value = tonumber(skill)
+    if not value then
+        return nil
+    end
+    value = math.max(0, math.min(1, value))
+    local curve = value ^ 1.5
+    return {
+        skill = value,
+        edgeDist = math.max(0, math.min(1.5, 1.5 - value * 1.5)),
+        turnForceCoef = math.max(0.01, math.min(10, 4 * curve)),
+        awarenessForceCoef = math.max(0.01, math.min(0.5, 0.25 * curve)),
+    }
 end
 
 -- The presets' driving numbers for the setup panel's placeholder hints (ADR-0037): the grey
@@ -662,59 +707,235 @@ function M.restage(cars, dt)
     end
 end
 
--- Resolve a race route (list of {pos = {x,y,z}}) to a de-duplicated list of navgraph WAYPOINT NAMES,
--- GE-side (SPIKE #1, ADR-0036). The checkpoint names are race-internal ("Pathnode 3") and are not in the
--- AI navgraph, so each route position is mapped to its nearest navgraph waypoint via the GE `map` global
--- (the VE has no `map`; doing it GE-side keeps the queued VE command trivial and crash-proof). Each lookup
--- is pcall-guarded. Returns the names list (empty if `map` is unavailable -> the caller falls back to a
--- span drive so the car still moves). NOTE: do NOT interpolate extra points between route nodes and snap
--- them -- a straight-line interpolation lands off-road and findClosestRoad then jumps to unrelated roads,
+-- ===== a position's road node ===================================================================
+--
+-- A race route is positions; the game AI drives road nodes. Which node a position becomes is decided here,
+-- once, the way the game's own race path decides it (gameplay/race/path.lua getAiPath, 0.40.6):
+--   * the closest road is searched within max(40 m, the point's own radius);
+--   * map.findClosestRoad names that road's two ends in the road's own order, whichever is nearer, and the
+--     game keeps the NEARER one (the point's place along the edge above the middle swaps to the second).
+-- Until 2026-12-08 the first end was kept as it came. Measured in game on Hirochi's derby
+-- (aiRace/004-derby): the route point at CP5 resolved to the far end of its road, 58 m away and off the
+-- racing line, every AI drove from CP5 straight at it into the concrete wall the mission puts there, with
+-- the racing mode on and off alike, and no AI finished a lap. With the nearer end the same drive laps at
+-- the pace of the game's own mission call (ADR-0036 amendment 2026-12-08).
+--
+-- One deviation from the game: it gives a race NO AI path when a single point has no road within that
+-- reach. Here such a point falls back to the search without a limit and still takes the nearer end, and
+-- the race's first arm names those points in a `W` line (M.drive). A race that had AI keeps them.
+--
+-- One namespace table carries it, declared before its first user: a single top-level local.
+local snap = {}
+
+snap.MIN_REACH = 40.0   -- metres: the game's own floor of the search around a race point
+snap.LISTED = 40        -- target names one log line spells out before it counts the rest
+snap.FAR_LISTED = 12    -- route points the `W` line about far roads spells out before it counts the rest
+-- How far (metres) beyond an open route's finish a road end should lie to be its last target. A car brakes
+-- to a stop ON its last target (measured against the engine, ADR-0036 amendment 2026-12-06 fact 5), so an
+-- end right behind the line has the car arrive at the line slow, and an end before it never gets it there.
+snap.PAST_FINISH = 10.0
+
+-- The navgraph's nodes by name (map.getMap().nodes, the lookup the game's race path uses), or nil.
+function snap.graph_nodes()
+    if type(map) ~= "table" or type(map.getMap) ~= "function" then
+        return nil
+    end
+    local ok, graph = pcall(map.getMap)
+    return (ok and type(graph) == "table" and type(graph.nodes) == "table") and graph.nodes or nil
+end
+
+-- Two road ends ordered nearer first, as the game orders them: where `position` falls along the line from
+-- `first` to `second` (the arithmetic of LuaVec3:xnormOnLine, on plain numbers) decides, and above the
+-- middle the second end is the nearer one. Without both ends' positions the order stays as it came. The ONE
+-- place this rule lives; every site that turns a road into a single target goes through it.
+function snap.nearer_first(position, first, second, graph_nodes)
+    local a = graph_nodes and graph_nodes[first]
+    local b = graph_nodes and second and graph_nodes[second]
+    if not (a and b and a.pos and b.pos) then
+        return first, second
+    end
+    local vx, vy, vz = b.pos.x - a.pos.x, b.pos.y - a.pos.y, b.pos.z - a.pos.z
+    local along = (vx * (position.x - a.pos.x) + vy * (position.y - a.pos.y) + vz * (position.z - a.pos.z))
+        / (vx * vx + vy * vy + vz * vz + 1e-30)
+    if along > 0.5 then
+        return second, first
+    end
+    return first, second
+end
+
+-- The road a position resolves to: its two ends (the nearer first), how far the road is, and whether it lay
+-- within reach (the game's search) or only the search without a limit found it. nil when there is no road
+-- at all: none within the engine's own last resort of 200 m, no navgraph, or no position.
+function snap.road_ends(position, radius, graph_nodes)
+    -- A position is a plain {x, y, z} or the engine's own vec3, which is cdata.
+    local kind = type(position)
+    if (kind ~= "table" and kind ~= "cdata") or not (position.x and position.y and position.z) then
+        return nil
+    end
+    local point = vec3(position.x, position.y, position.z)
+    local reach = math.max(snap.MIN_REACH, tonumber(radius) or 0)
+    local ok, first, second, distance = pcall(map.findClosestRoad, point, reach)
+    local in_reach = ok and type(first) == "string" and first ~= ""
+    if not in_reach then
+        ok, first, second, distance = pcall(map.findClosestRoad, point)
+    end
+    if not ok or type(first) ~= "string" or first == "" then
+        return nil
+    end
+    if type(second) ~= "string" or second == "" then
+        second = nil
+    end
+    local near, far = snap.nearer_first(position, first, second, graph_nodes)
+    return near, far, tonumber(distance), in_reach
+end
+
+-- One lap's drive targets as a log line, in the order they are driven (M.drive, once per arming): the
+-- line a wrong target is read off. The first snap.LISTED names are spelled out, the rest counted.
+function snap.targets_text(source, lap)
+    if source == "direct" then
+        return string.format("AI route targets (direct): %s to %s, the route's own points", tostring(lap[1]),
+            tostring(lap[#lap]))
+    elseif source ~= "navgraph-snap" then
+        return "AI route targets (span): none, the cars span the road network"
+    end
+    local shown = {}
+    for index = 1, math.min(#lap, snap.LISTED) do
+        shown[index] = tostring(lap[index])
+    end
+    local text = table.concat(shown, " > ")
+    if #lap > snap.LISTED then
+        text = string.format("%s (+%d more)", text, #lap - snap.LISTED)
+    end
+    return "AI route targets (snap): " .. text
+end
+
+-- The sentence about the route points that had no road within reach (resolve_waypoint_names' third return:
+-- {index, distance} each, the distance missing when the point found no road at all).
+function snap.far_points_text(far, count)
+    local parts = {}
+    for index = 1, math.min(#far, snap.FAR_LISTED) do
+        local point = far[index]
+        parts[index] = point.distance
+            and string.format("point %d takes a road %.0f m away", point.index, point.distance)
+            or string.format("point %d has no road at all and is left out", point.index)
+    end
+    if #far > snap.FAR_LISTED then
+        parts[#parts + 1] = string.format("%d more", #far - snap.FAR_LISTED)
+    end
+    return string.format(
+        "AI route: %d of %d route point(s) have no road within reach: %s. The game's own race AI gives such a "
+        .. "race no AI path", #far, count, table.concat(parts, ", "))
+end
+
+-- Say it once per race. A race arms its AI many times (each staged qualifying release, each drag heat), always
+-- from the one route table it was prepared with, so that table stands for the race; held weakly, the note
+-- goes when the race does. It gates this log line and nothing else: what M.drive arms never reads it.
+snap.warned = setmetatable({}, {__mode = "k"})
+
+function snap.warn_far(race_route, far, count)
+    if #far == 0 or snap.warned[race_route] then
+        return
+    end
+    snap.warned[race_route] = true
+    log("W", LOG_TAG, snap.far_points_text(far, count))
+end
+
+-- How far (metres) the road node `name` lies beyond `finish` along the way from it to `beyond`, negative
+-- when it lies before the finish. nil when the node's position or that direction is not known.
+function snap.past_by(name, finish, beyond, graph_nodes)
+    local node = graph_nodes and graph_nodes[name]
+    if not (node and node.pos and finish and beyond) then
+        return nil
+    end
+    local dx, dy, dz = beyond.x - finish.x, beyond.y - finish.y, beyond.z - finish.z
+    local length = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if length < 0.01 then
+        return nil
+    end
+    return ((node.pos.x - finish.x) * dx + (node.pos.y - finish.y) * dy + (node.pos.z - finish.z) * dz) / length
+end
+
+-- The road ends to try, in this order, as an open route's last target, of the road found at `position`. The
+-- finish is the route's last point and `beyond` a point past it: together they say which way "past the line"
+-- is. The road's nearer end comes first, as for every route point; an end before the finish is never one, and
+-- an end less than snap.PAST_FINISH beyond it comes after the ones clear of the line. An end whose position is
+-- not known is kept: nothing says it is not past. nil when `position` has no road at all.
+function snap.ends_past(position, finish, beyond, graph_nodes)
+    local near, far = snap.road_ends(position, finish.r, graph_nodes)
+    if not near then
+        return nil
+    end
+    local clear, close = {}, {}
+    for _, name in ipairs({near, far}) do
+        local past = snap.past_by(name, finish, beyond, graph_nodes)
+        if past == nil or past >= snap.PAST_FINISH then
+            clear[#clear + 1] = name
+        elseif past > 0 then
+            close[#close + 1] = name
+        end
+    end
+    for _, name in ipairs(close) do
+        clear[#clear + 1] = name
+    end
+    return clear
+end
+
+-- The road nodes to try as an open route's last target, in order, over every place a road is looked for
+-- (snap.ends_past of each): every name once, and never `last`, the target the route already ends on. Second,
+-- whether any of the places had a road at all.
+function snap.finish_candidates(places, finish, beyond, last, graph_nodes)
+    local candidates, listed, any_road = {}, {[last] = true}, false
+    for _, position in ipairs(places) do
+        local ends = snap.ends_past(position, finish, beyond, graph_nodes)
+        any_road = any_road or ends ~= nil
+        for _, name in ipairs(ends or {}) do
+            if not listed[name] then
+                listed[name] = true
+                candidates[#candidates + 1] = name
+            end
+        end
+    end
+    return candidates, any_road
+end
+
+-- Resolve a race route (list of {pos = {x,y,z}, radius?}) to a de-duplicated list of navgraph WAYPOINT
+-- NAMES, GE-side (SPIKE #1, ADR-0036). The checkpoint names are race-internal ("Pathnode 3") and are not in
+-- the AI navgraph, so each route position becomes the road node the game's own race path would give it
+-- (the snap namespace above: the nearer end of the closest road). The lookup runs GE-side through the `map`
+-- global (the VE has no `map`; that also keeps the queued VE command trivial and crash-proof) and is
+-- pcall-guarded. Returns the names list (empty if `map` is unavailable -> the caller falls back to a span
+-- drive so the car still moves). NOTE: do NOT interpolate extra points between route nodes and snap them
+-- -- a straight-line interpolation lands off-road and findClosestRoad then jumps to unrelated roads,
 -- wrecking the route (tried, reverted). Tightening the lap-seam line needs the authored calcAIPath line
 -- (Etappe B), not denser navgraph snapping.
 -- Also returns the WORLD POSITION of each resolved waypoint (map.getMap().nodes[name].pos, the same
 -- lookup BeamNG's own race AI uses), 1:1 with the names -- the route checks measure the field against the
 -- real drive targets, not against the route points they came from. The position list is all-or-nothing: it
 -- comes back empty when any lookup fails, so a caller can only ever read a complete list or none at all.
---
--- KNOWN DEFECT, deliberately not fixed here (diagnosed 2026-08-09, engine-verified):
--- `map.findClosestRoad(pos)` returns the two endpoints of the closest EDGE -- `lua/ge/map.lua`
--- findClosestRoad ranks candidates by `pos:squaredDistanceToLineSegment(n1.pos, n2.pos)` and returns
--- `n1id, n2id` in the graph's own edge order, with NO relation to which endpoint is nearer to `pos`. We
--- keep `n1` unconditionally, so a route point lying near the far end of a long edge resolves to a drive
--- target up to a full edge length away -- on a start straight that is the ~100 m backwards jump the AI
--- were seen making. BeamNG's OWN race path builder does not do this: `gameplay/race/path.lua` computes
--- `xnorm = nodePos:xnormOnLine(a.pos, b.pos)` and swaps to `name_b` when `xnorm > 0.5`, i.e. it always
--- keeps the NEARER endpoint (and searches with `max(40, node.radius)` rather than the 200 m default).
---
--- It is left alone on purpose. The nearer-endpoint rule changes the resolved target of EVERY route point
--- on EVERY track, including the circuits the user has just confirmed good in game, and the symptom it
--- caused is already neutralised at the route's start by the geometric circuit.lead_skip (which now runs
--- for every route shape). What it does NOT cover is a mis-snap in the MIDDLE of a route -- lead_skip only
--- walks the front -- which would show as a short backwards jink mid-lap. Recommended follow-up: adopt the
--- xnorm swap plus the tighter search radius as its own item, with a before/after target diff on a real
--- track, so the change is inspected where its effect can actually be seen.
+-- And third, the route points that had no road within reach, as {index (into `route`), distance} each: the
+-- metres to the road the search without a limit gave them, or no distance when that found none either and
+-- the point is left out (as it always was).
 local function resolve_waypoint_names(route)
-    local names, positions = {}, {}
+    local names, positions, far = {}, {}, {}
     if type(map) ~= "table" or type(map.findClosestRoad) ~= "function" then
-        return names, positions
+        return names, positions, far
     end
-    local graph_nodes = nil
-    if type(map.getMap) == "function" then
-        local ok, graph = pcall(map.getMap)
-        graph_nodes = (ok and type(graph) == "table") and graph.nodes or nil
-    end
+    local graph_nodes = snap.graph_nodes()
     local positions_complete = graph_nodes ~= nil
-    for _, point in ipairs(route) do
-        -- A point that names its own road node (a custom track's road route, M.track_route) is that node: no snap,
-        -- so none of the endpoint mix-ups described above.
-        local ok, n1 = true, point.node
-        if type(n1) ~= "string" or not (graph_nodes and graph_nodes[n1]) then
-            local p = point.pos
-            ok, n1 = pcall(map.findClosestRoad, vec3(p.x, p.y, p.z))
+    for index, point in ipairs(route) do
+        -- A point that names its own road node (a custom track's road route, M.track_route) is that node: no
+        -- snap, so no choice between two ends either.
+        local name = point.node
+        if type(name) ~= "string" or not (graph_nodes and graph_nodes[name]) then
+            local _, distance, in_reach
+            name, _, distance, in_reach = snap.road_ends(point.pos, point.radius, graph_nodes)
+            if not in_reach then
+                far[#far + 1] = {index = index, distance = name and distance or nil}
+            end
         end
-        if ok and type(n1) == "string" and n1 ~= "" and names[#names] ~= n1 then
-            names[#names + 1] = n1
-            local node = graph_nodes and graph_nodes[n1]
+        if name and names[#names] ~= name then
+            names[#names + 1] = name
+            local node = graph_nodes and graph_nodes[name]
             if node and node.pos then
                 positions[#names] = {x = node.pos.x, y = node.pos.y, z = node.pos.z}
             else
@@ -725,53 +946,71 @@ local function resolve_waypoint_names(route)
     if not positions_complete then
         positions = {}
     end
-    return names, positions
+    return names, positions, far
 end
 
--- The optional difficulty-parameter VE calls beyond aggression (SPIKE, ADR-0036 Etappe B). skill,
--- rubberband and avoidCars have no stable ai.driveUsingPath argument across engine versions, so each is
--- emitted as its own pcall-wrapped call: pcall(ai.setX, v) is safe even when ai.setX is nil (pcall catches
--- the nil-call), so a missing API no-ops instead of breaking the proven drive. Returns a "; "-joined call
--- list (possibly empty). rubberband is only emitted when > 0 (off by default in every preset).
+-- The VE calls that give a car its driving parameters beyond aggression, as one "; "-joined list a drive
+-- command appends AFTER its ai.driveUsingPath / ai.setMode('span') (ADR-0036 amendment 2026-12-06). The
+-- place is the point. In lua/vehicle/ai.lua (0.40.6) driveUsingPath goes setState{mode='manual'} ->
+-- setMode() -> resetMapAndRoute() -> resetParameters(), then writes driveStyle and avoidCars itself, and
+-- ai.setMode('manual'|'span') resets the same way: whatever was set BEFORE the call is back at the
+-- engine's defaults (turnForceCoef 2, awarenessForceCoef 0.25, driveStyle 'default', avoidCars 'off').
+-- The game's own race missions queue theirs after the drive call too (aiRace/race.flow.json: Race AI
+-- Parameters hangs off the Activate Race node's `active`, which is set after startAiVehicle ran).
 --
--- In-game effectiveness on BeamNG 0.38.5 (2-client, 2026-06-13): `aggression` and `avoidCars` have a clear
--- visible effect; `aiskill=` has NO visible effect (kept best-effort). The old `aispeed=` speed-mode knob
--- was inert and has been retired. See memory beamcomp-ai-driving-findings.
-local function optional_param_calls(params)
+-- Every call is pcall(ai.setX, v): a function this game version lacks is a caught nil-call, never a broken
+-- drive, and M.step_driving_probe asks one car per race which of them exist.
+--   * setAvoidCars  -- 'on' also lets the racing mode look for a way past: it builds its two side plans
+--                      only while it sees a car ahead, and it sees none with avoidance off.
+--   * setParameters -- the three values Skill stands for (M.skill_parameters), plus the off-road drive
+--                      style when it is on (less throttle and brake cut on slip). Off sends nothing, the
+--                      drive call has just set 'default'.
+--   * setRacing     -- ALWAYS sent, false included: the flag survives every reset on the vehicle, so
+--                      "nothing" would leave a car in the mode a previous arm put it in.
+--   * setRubberbandValue -- does not exist in the engine (neither did setSkill, which is why aiskill= did
+--                      nothing until it got the missions' meaning). Kept as it was, only for a value > 0
+--                      (backlog ai-rubberband-knob-is-dead).
+local function trailing_calls(params)
     local calls = {}
-    if params.skill ~= nil then
-        calls[#calls + 1] = string.format("pcall(ai.setSkill, %.2f)", params.skill)
-    end
     if params.rubberband and params.rubberband > 0 then
         calls[#calls + 1] = string.format("pcall(ai.setRubberbandValue, %.2f)", params.rubberband)
     end
     if params.avoidCars ~= nil then
         calls[#calls + 1] = string.format("pcall(ai.setAvoidCars, %q)", params.avoidCars and "on" or "off")
     end
+    local fields = {}
+    local line = M.skill_parameters(params.skill)
+    if line then
+        fields[#fields + 1] = string.format("edgeDist = %.3f, turnForceCoef = %.3f, awarenessForceCoef = %.3f",
+            line.edgeDist, line.turnForceCoef, line.awarenessForceCoef)
+    end
+    if params.offroad == true then
+        fields[#fields + 1] = "driveStyle = 'offRoad'"
+    end
+    if #fields > 0 then
+        calls[#calls + 1] = "pcall(ai.setParameters, {" .. table.concat(fields, ", ") .. "})"
+    end
+    calls[#calls + 1] = string.format("pcall(ai.setRacing, %s)", tostring(params.racing ~= false))
     return table.concat(calls, "; ")
 end
 
 -- The VE-side Lua that drives one AI car (SPIKE #1, ADR-0036): set manual AI + the resolved aggression,
 -- then either follow the resolved navgraph waypoints (ai.driveUsingPath) or, if none resolved, span the
 -- road network so the car still drives. The proven driveUsingPath arg set (wpTargetList/noOfLaps/
--- aggression) is kept byte-for-byte; the Etappe-B difficulty params ride as guarded trailing calls
--- (optional_param_calls) so they never regress the proven drive. Trivial + cannot throw -- the heavy
--- navgraph lookup happened GE-side. Multi-lap repetition is baked into `names_literal` (noOfLaps does NOT
--- loop a wpTargetList, verified in-game), so noOfLaps stays 1.
+-- aggression) is kept byte-for-byte; the other driving parameters ride as guarded trailing calls
+-- (trailing_calls, which says why they stand behind the drive call) so they never regress the proven
+-- drive. Trivial + cannot throw -- the heavy navgraph lookup happened GE-side. Multi-lap repetition is
+-- baked into `names_literal` (noOfLaps does NOT loop a wpTargetList, verified in-game), so noOfLaps stays 1.
 local function drive_command(names_literal, params)
-    local extras = optional_param_calls(params)
-    if extras ~= "" then
-        extras = "; " .. extras
-    end
     if names_literal == "" then
         return string.format(
-            "ai.setMode('manual'); ai.setAggression(%.2f); ai.setMode('span')%s",
-            params.aggression, extras)
+            "ai.setMode('manual'); ai.setAggression(%.2f); ai.setMode('span'); %s",
+            params.aggression, trailing_calls(params))
     end
     return string.format(
         "ai.setMode('manual'); ai.setAggression(%.2f); "
-        .. "ai.driveUsingPath({wpTargetList = {%s}, noOfLaps = 1, aggression = %.2f})%s",
-        params.aggression, names_literal, params.aggression, extras)
+        .. "ai.driveUsingPath({wpTargetList = {%s}, noOfLaps = 1, aggression = %.2f}); %s",
+        params.aggression, names_literal, params.aggression, trailing_calls(params))
 end
 
 -- Append `name` to `names` unless it repeats the current tail. ai.driveUsingPath dislikes
@@ -1025,18 +1264,25 @@ local function overshoot_position(nodes, distance)
 end
 
 -- Append the open-route finish-overshoot waypoint (snap variant): extrapolate OVERSHOOT_DISTANCE past
--- the finish along the final route segment, snap that ONE point to the navgraph, and append it once as
--- the final drive target -- so the AI crosses the finish line at speed and brakes only behind it
--- instead of stopping short of the last checkpoint's trigger radius. NOTE: this extrapolates exactly ONE
--- point BEHIND the finish -- it never interpolates between route nodes (see resolve_waypoint_names:
--- interpolated snapping wrecks the route; tried, reverted).
+-- the finish along the final route segment, take a road node there, and append it once as the final drive
+-- target -- so the AI crosses the finish line at speed and brakes only behind it instead of stopping
+-- short of the last checkpoint's trigger radius. NOTE: this extrapolates BEHIND the finish only -- it
+-- never interpolates between route nodes (see resolve_waypoint_names: interpolated snapping wrecks the
+-- route; tried, reverted).
 --
 -- This is the one target we INVENT rather than read off the route, so it is the one that can be
 -- unreachable -- and an unreachable target does not merely fail, it aborts the entire drive and leaves the
 -- car motionless for the whole race (circuit.reachable). It is therefore both distinct-checked and
--- reachability-checked; a failure doubles the distance and retries once, and a second failure means no
--- overshoot at all (logged) -- the AI then brake on the line, which is the pre-overshoot behaviour and
--- still a racing car rather than a parked one.
+-- reachability-checked. No usable node means no overshoot at all (logged) -- the AI then brake on their
+-- last route target, which is the pre-overshoot behaviour and still a racing car rather than a parked one.
+--
+-- It also has to lie PAST the finish, which the last route target need not: a route point takes the
+-- nearer end of its road, and for the finish that end is as often before the line as behind it. So a road
+-- end counts only when it lies beyond the finish (snap.ends_past), and a road is looked for in three places
+-- (snap.finish_candidates): OVERSHOOT_DISTANCE past the finish, twice that, and at the finish itself,
+-- whose road's other end is the node past the line when the nearer one is the node before it. Without
+-- this a finish early on a long road would leave the AI braking to a stop short of the line; when nothing
+-- qualifies and the last target is short of it, the `W` line below says by how much.
 local function append_overshoot_waypoint(names, route)
     if #names == 0 then
         return
@@ -1045,32 +1291,39 @@ local function append_overshoot_waypoint(names, route)
         return
     end
     local nodes = build_route_nodes(route)
-    local distance = OVERSHOOT_DISTANCE
-    for _ = 1, 2 do
-        local position = overshoot_position(nodes, distance)
-        if not position then
-            log("I", LOG_TAG, "no finish overshoot: route has no usable final segment")
-            return
-        end
-        local ok, name = pcall(map.findClosestRoad, vec3(position.x, position.y, position.z))
-        if not ok or type(name) ~= "string" or name == "" then
-            log("W", LOG_TAG, "no finish overshoot: navgraph snap behind the finish failed")
-            return
-        end
-        if name ~= names[#names] and circuit.reachable(names[#names], name) then
+    local finish = nodes[#nodes]
+    local beyond = overshoot_position(nodes, OVERSHOOT_DISTANCE)
+    if not beyond then
+        log("I", LOG_TAG, "no finish overshoot: route has no usable final segment")
+        return
+    end
+    local graph_nodes = snap.graph_nodes()
+    local last = names[#names]
+    local places = {beyond, overshoot_position(nodes, OVERSHOOT_DISTANCE * 2), finish}
+    local candidates, any_road = snap.finish_candidates(places, finish, beyond, last, graph_nodes)
+    for _, name in ipairs(candidates) do
+        if circuit.reachable(last, name) then
             names[#names + 1] = name
             log("I", LOG_TAG, string.format(
-                "finish overshoot waypoint '%s' (%.0f m past the finish)", name, distance))
+                "finish overshoot waypoint '%s' (%.0f m past the finish)", name,
+                snap.past_by(name, finish, beyond, graph_nodes) or OVERSHOOT_DISTANCE))
             return
         end
-        if name ~= names[#names] then
-            log("W", LOG_TAG, string.format(
-                "finish overshoot '%s' has no navgraph path from '%s'; retrying farther out",
-                name, tostring(names[#names])))
-        end
-        distance = distance * 2
+        log("W", LOG_TAG, string.format(
+            "finish overshoot '%s' has no navgraph path from '%s'; looking on", name, tostring(last)))
     end
-    log("I", LOG_TAG, "no usable navgraph node behind the finish; AI will brake on the line")
+    if not any_road then
+        log("W", LOG_TAG, "no finish overshoot: navgraph snap behind the finish failed")
+        return
+    end
+    local past = snap.past_by(last, finish, beyond, graph_nodes)
+    if past and past < 0 then
+        log("W", LOG_TAG, string.format(
+            "no road node past the finish: the AI brake on '%s', %.0f m short of the finish line",
+            tostring(last), -past))
+        return
+    end
+    log("I", LOG_TAG, "no usable navgraph node behind the finish; AI will brake on their last target")
 end
 
 -- Append the open-route finish-overshoot node (direct variant): one synthetic custom-map node
@@ -1178,7 +1431,9 @@ end
 
 -- The road node a gate's route passes through, or nil plus why it has none: the end of the gate's road that lies
 -- AHEAD of the gate along its heading, so the path into the next gate runs through this one. The road is the one
--- best aligned with the gate (map.findBestRoad), else the closest.
+-- best aligned with the gate (map.findBestRoad), else the closest. A gate without a heading has no "ahead" and
+-- takes the nearer end of its road, like any route point (snap.nearer_first); every gate the track editor
+-- builds has one.
 function road.node_of(gate, nodes)
     local p = gate.pos
     local position = vec3(p.x, p.y, p.z)
@@ -1200,7 +1455,7 @@ function road.node_of(gate, nodes)
         return nil, string.format("is %.0f m from the nearest road", distance)
     end
     if not second or not direction then
-        return first_name
+        return (snap.nearer_first(p, first_name, second and second_name or nil, nodes))
     end
     local ahead_first = (first.pos.x - p.x) * direction.x + (first.pos.y - p.y) * direction.y
     local ahead_second = (second.pos.x - p.x) * direction.x + (second.pos.y - p.y) * direction.y
@@ -1428,19 +1683,15 @@ end
 -- The VE-side Lua that drives one AI car along the installed custom race map (ADR-0036 Step-3b): manual AI
 -- + the resolved aggression, then the non-teleporting ai.driveUsingPath{wpTargetList} over the bc nodes.
 -- The map is complete (map.reset built it), so no field patching is needed -- BeamNG's planner handles
--- curvature/speed/lanes. The Etappe-B difficulty params ride as guarded trailing calls. With no targets it
--- spans the road network so the car still drives. noOfLaps is not used (the lap sequence is baked into the
--- wpTargetList). `names` are the custom-map node names ("bc7"), quoted verbatim -- byte-identical to the
--- "'bc%d'" formatting this builder used while it took node indices.
+-- curvature/speed/lanes. The other driving parameters ride behind the drive call (trailing_calls). With no
+-- targets it spans the road network so the car still drives. noOfLaps is not used (the lap sequence is
+-- baked into the wpTargetList). `names` are the custom-map node names ("bc7"), quoted verbatim --
+-- byte-identical to the "'bc%d'" formatting this builder used while it took node indices.
 local function drive_command_wptargets(names, params)
-    local extras = optional_param_calls(params)
-    if extras ~= "" then
-        extras = "; " .. extras
-    end
     if #names == 0 then
         return string.format(
-            "ai.setMode('manual'); ai.setAggression(%.2f); ai.setMode('span')%s",
-            params.aggression, extras)
+            "ai.setMode('manual'); ai.setAggression(%.2f); ai.setMode('span'); %s",
+            params.aggression, trailing_calls(params))
     end
     local quoted = {}
     for _, name in ipairs(names) do
@@ -1448,8 +1699,8 @@ local function drive_command_wptargets(names, params)
     end
     return string.format(
         "ai.setMode('manual'); ai.setAggression(%.2f); "
-        .. "ai.driveUsingPath({wpTargetList={%s},aggression=%.2f})%s",
-        params.aggression, table.concat(quoted, ","), params.aggression, extras)
+        .. "ai.driveUsingPath({wpTargetList={%s},aggression=%.2f}); %s",
+        params.aggression, table.concat(quoted, ","), params.aggression, trailing_calls(params))
 end
 
 -- ===== the rolling route window =================================================================
@@ -1474,7 +1725,16 @@ end
 --     the LAST TARGET WE ARMED, and each pathExtend moves that end to the last target of the block it
 --     appended. The engine's own path clean-up only ever trims the FRONT, so the joint chains.
 --   * ai.driveUsingPath, by contrast, is a hard reset (setState -> setMode -> resetMapAndRoute) and makes
---     the car re-plan from its live position. That is why it is the fallback and not the mechanism.
+--     the car re-plan from its live position. That is why it is the fallback and not the mechanism. The
+--     same reset puts the driving parameters back to the engine's defaults, so every drive command carries
+--     them again behind the call (trailing_calls); ai.setPath resets nothing and carries nothing.
+--
+-- All of it holds in the game AI's racing mode, which every car now drives in unless it is switched off
+-- (re-read in 0.40.6's lua/vehicle/ai.lua, ADR-0036 amendment 2026-12-06): the manual-mode tick calls
+-- validateInput -> newManualPath -> pathExtend BEFORE it branches on the racing flag, the joint is the
+-- path's END, and what racing changes is that the path's FRONT is no longer trimmed at all. The path then
+-- grows by every node driven, which costs memory (two array slots per node) and no per-frame work: the
+-- racing planner indexes the path and never walks it.
 --
 -- One namespace table carries the whole thing, so it costs a single top-level local (the 200-local
 -- ceiling, CLAUDE.md).
@@ -1496,7 +1756,8 @@ local REFILL_AT = 20
 -- end of its block as soon as that end comes within braking distance. Where route points are far apart,
 -- five targets of margin is far more than 550 m and the count rule fires first; where they are close
 -- together it is not, and without this the AI would lift at every block seam. Above the engine's own 550 m
--- plan ceiling the planner cannot see the end of the block at all.
+-- plan ceiling the planner cannot see the end of the block at all. The racing mode's planner looks 300 m
+-- ahead at most (raceplanAhead's own clamp) and ends a path the same way, so the margin only grows there.
 local REFILL_DISTANCE = 600.0
 
 -- The distance rule only ever tops a car up while a block's worth of targets or fewer is still ahead of
@@ -2038,6 +2299,8 @@ function M.drive(cars, route, laps, params, closed, opts)
     params = type(params) == "table" and params or M.resolve_params(nil, nil)
     opts = type(opts) == "table" and opts or {}
     local lap_count = math.max(1, math.floor(tonumber(laps) or 1))
+    -- The table the caller handed in, before the closing repeat may be dropped from a copy of it.
+    local race_route = route
 
     -- A loop route scored as a SPRINT finishes on its own last node, not on the start/finish line, so its
     -- closing repeat goes before anything else reads the route: it decides the last drive target AND the
@@ -2107,10 +2370,12 @@ function M.drive(cars, route, laps, params, closed, opts)
         end
     else
         -- The drive targets are the SNAPPED navgraph nodes, so the leading-target check runs on their own
-        -- positions -- a snap can land a full edge away from the route point it came from, in EITHER
-        -- direction (see resolve_waypoint_names). Geometry, so it runs for every route shape -- and on a
-        -- sprint it is the only thing standing between a mis-snapped first target and a reversing AI.
-        local lap_names, lap_positions = resolve_waypoint_names(route)
+        -- positions -- a snap lands on the nearer end of the point's road, which is up to half that road's
+        -- length away and as often BEHIND the point as ahead of it (see the snap namespace). Geometry, so it
+        -- runs for every route shape -- and on a sprint it is the only thing standing between a first target
+        -- behind the field and a reversing AI.
+        local lap_names, lap_positions, far_points = resolve_waypoint_names(route)
+        snap.warn_far(race_route, far_points, #route)
         local skip = circuit.lead_skip(lap_positions, starts)
         per_lap = #lap_names
         -- No target positions means no progress trigger, so no window either: cap the supply at the race
@@ -2151,6 +2416,7 @@ function M.drive(cars, route, laps, params, closed, opts)
     log("I", LOG_TAG, string.format(
         "AI route source=%s: %d node(s)/lap from %d route point(s), %d lap(s) -> %d total",
         source, per_lap, #route, lap_count, total))
+    log("I", LOG_TAG, snap.targets_text(source, seq.lap))
     -- The route ends, spelled out: the two things that decide the target list (how the race is SCORED vs.
     -- what the ROUTE looks like) plus the first and last target the AI actually get. A standing-still or
     -- reversing AI is diagnosable from this one line -- no guessing from the outside.
@@ -2261,6 +2527,192 @@ function M.stop(cars)
         end
     end
 end
+
+-- ===== what the AI were armed with ==========================================================
+--
+-- trailing_calls wraps every parameter call in a pcall, so a game version without ai.setRacing or
+-- ai.setParameters cannot break the drive. The same guard would make the loss silent: the AI would simply
+-- drive without the racing mode, and nothing would say so. The functions live in the vehicle's Lua VM, so
+-- the answer has to come from a vehicle (ADR-0017: an engine touchpoint is probed, and a missing one is
+-- named). Once per race ONE car is asked, by one extra VE command:
+--   * do the two functions exist, and
+--   * what does the car hold (ai.getParameters, the engine's own getter).
+-- It is asked driving.DELAY after the race's first arm, not inside the drive command, so the answer also
+-- says the values outlived the drive call's reset and the first planner frames. The racing flag itself
+-- cannot be read back: it sits in a file local of lua/vehicle/ai.lua.
+--
+-- This module stays stateless: M.arm_driving_probe hands the caller a record to keep (init.lua
+-- M.state.ai_probe, like the window store), and the caller hands it back in. One line per race comes out
+-- of it, an `I` when everything is in place and a `W` naming what is not.
+local driving = {}
+
+driving.DELAY = 1.0     -- seconds from the first arm to the question
+driving.TIMEOUT = 5.0   -- seconds an answer may take before the line says it did not come
+driving.TOLERANCE = 0.01
+
+-- The VE side of the question, TOKEN standing for the number the answer carries back. It answers through
+-- obj:queueGameEngineLua itself, so no extension has to be loaded on an AI car. Numbers travel as Lua
+-- literals, anything unreadable as nil.
+driving.COMMAND = table.concat({
+    "local held = type(ai.getParameters) == 'function' and ai.getParameters() or nil",
+    "if type(held) ~= 'table' then held = {} end",
+    "local function num(v) v = tonumber(v) "
+        .. "local finite = v and v == v and v > -math.huge and v < math.huge "
+        .. "return finite and string.format('%.4f', v) or 'nil' end",
+    "local style = type(held.driveStyle) == 'string' and string.format('%q', held.driveStyle) or 'nil'",
+    "obj:queueGameEngineLua(string.format('if beamcomp_init and beamcomp_init.on_ai_driving then "
+        .. "beamcomp_init.on_ai_driving(TOKEN, %s, %s, %s, %s, %s, %s) end', "
+        .. "tostring(type(ai.setRacing) == 'function'), tostring(type(ai.setParameters) == 'function'), "
+        .. "num(held.edgeDist), num(held.turnForceCoef), num(held.awarenessForceCoef), style))",
+}, "; ")
+
+-- A held value for the log line, "?" for one the car could not read.
+function driving.shown(value, unit)
+    return value ~= nil and string.format("%.2f%s", value, unit) or "?"
+end
+
+-- What the asked car holds, set against what was armed: nil when the car could read nothing back, else
+-- whether a value differs plus the held values as text. A value the car did not report is not compared.
+function driving.compare(params, answer)
+    if answer.edge == nil and answer.line == nil and answer.avoid == nil and answer.style == nil then
+        return nil
+    end
+    local armed = M.skill_parameters(params.skill) or {}
+    local checks = {
+        {held = answer.edge, armed = armed.edgeDist},
+        {held = answer.line, armed = armed.turnForceCoef},
+        {held = answer.avoid, armed = armed.awarenessForceCoef},
+    }
+    local differs = false
+    for _, check in ipairs(checks) do
+        if check.held ~= nil and check.armed ~= nil
+            and math.abs(check.held - check.armed) > driving.TOLERANCE then
+            differs = true
+        end
+    end
+    local style = params.offroad == true and "offRoad" or "default"
+    if answer.style ~= nil and answer.style ~= style then
+        differs = true
+    end
+    return differs, string.format("edge %s, line %s, avoid %s, style %s",
+        driving.shown(answer.edge, " m"), driving.shown(answer.line, ""), driving.shown(answer.avoid, ""),
+        tostring(answer.style or "?"))
+end
+
+-- (public) The driving parameters as the log line names them:
+-- "racing on, skill 0.75 (edge 0.38 m, line 2.60, avoid 0.16), offroad off".
+function M.driving_text(params)
+    local line = M.skill_parameters(params.skill)
+    local skill = "no skill"
+    if line then
+        skill = string.format("skill %.2f (edge %.2f m, line %.2f, avoid %.2f)", line.skill, line.edgeDist,
+            line.turnForceCoef, line.awarenessForceCoef)
+    end
+    return string.format("racing %s, %s, offroad %s", params.racing ~= false and "on" or "off", skill,
+        params.offroad == true and "on" or "off")
+end
+
+-- (public) The race's one line about what the AI were armed with, as (level, text). `answer` is what the
+-- asked car said -- {has_racing, has_parameters, edge, line, avoid, style} -- or nil when it said nothing in
+-- time; `label` names that car. The part behind the semicolon is the tripwire after a game update.
+function M.driving_report(params, answer, label)
+    local armed = "AI driving: " .. M.driving_text(params)
+    local who = "'" .. tostring(label) .. "'"
+    if not answer then
+        return "W", string.format(
+            "%s; no answer from %s after %.0f s, ai.setRacing and ai.setParameters unverified", armed, who,
+            driving.TIMEOUT)
+    end
+    local missing = {}
+    if not answer.has_racing then
+        missing[#missing + 1] = "no ai.setRacing (the racing mode is not set)"
+    end
+    if not answer.has_parameters then
+        missing[#missing + 1] = "no ai.setParameters (skill and the off-road style are not set)"
+    end
+    if #missing > 0 then
+        return "W", armed .. "; this game version has " .. table.concat(missing, " and ")
+    end
+    local present = armed .. "; ai.setRacing and ai.setParameters present"
+    local differs, held = driving.compare(params, answer)
+    if differs == nil then
+        return "I", present .. ", values not read back (no ai.getParameters)"
+    end
+    if differs then
+        return "W", string.format("%s, but %s holds %s: something reset the AI parameters after the drive call",
+            present, who, held)
+    end
+    return "I", present .. ", held by " .. who
+end
+
+-- (public) After a race's first M.drive: the record of the question one of `cars` will be asked, for the
+-- caller to keep and hand to M.step_driving_probe each frame. `now` is the caller's clock (seconds); the
+-- token that ties the answer to this question is cut from it. nil without a car to ask.
+function M.arm_driving_probe(cars, params, now)
+    if type(cars) ~= "table" or not cars[1] or type(params) ~= "table" then
+        return nil
+    end
+    local asked = {}
+    for index, car in ipairs(cars) do
+        asked[index] = car
+    end
+    return {
+        token = math.floor(now * 1000) % 2147483647,
+        cars = asked,
+        params = params,
+        ask_at = now + driving.DELAY,
+    }
+end
+
+-- (public) Per frame while a probe is open: ask the first car that is still there once the delay is over,
+-- and say so once when no answer came in time. A late answer is still taken (M.answer_driving_probe).
+function M.step_driving_probe(probe, now)
+    if type(probe) ~= "table" or probe.done or probe.overdue then
+        return
+    end
+    if probe.asked then
+        if now >= probe.deadline then
+            probe.overdue = true
+            local level, text = M.driving_report(probe.params, nil, probe.asked.label)
+            log(level, LOG_TAG, text)
+        end
+        return
+    end
+    if now < probe.ask_at then
+        return
+    end
+    local command = driving.COMMAND:gsub("TOKEN", tostring(probe.token))
+    for _, car in ipairs(probe.cars) do
+        if window.queue(car, command) then
+            probe.asked = car
+            probe.deadline = now + driving.TIMEOUT
+            return
+        end
+    end
+    probe.done = true
+    log("W", LOG_TAG, "AI driving: " .. M.driving_text(probe.params)
+        .. "; no AI car left to ask, ai.setRacing and ai.setParameters unverified")
+end
+
+-- (public) The asked car's answer (init.lua M.on_ai_driving). Returns whether it was the open question's:
+-- another race's answer, or a second one, is dropped.
+function M.answer_driving_probe(probe, token, has_racing, has_parameters, edge, line, avoid, style)
+    if type(probe) ~= "table" or probe.done or not probe.asked or probe.token ~= token then
+        return false
+    end
+    probe.done = true
+    local level, text = M.driving_report(probe.params, {
+        has_racing = has_racing == true,
+        has_parameters = has_parameters == true,
+        edge = tonumber(edge),
+        line = tonumber(line),
+        avoid = tonumber(avoid),
+        style = type(style) == "string" and style or nil,
+    }, probe.asked.label)
+    log(level, LOG_TAG, text)
+    return true
+end
+-- ===== end what the AI were armed with ======================================================
 
 -- ===== the drag race AI (ADR-0067) ==========================================================
 -- The game's own drag launch (gameplay/drag/phaseHandlers.lua countdown/race/stop): full throttle through an

@@ -9,7 +9,7 @@ import { mountVueApp } from '../lib/vue.mjs';
 import { gridData, gridList, gridState } from './grid.fixtures.mjs';
 import { APP, find, pointer } from './grid.scenarios.mjs';
 
-export const UI_BUILD = '0.10.0-trackmouse-r3/2026-12-05';
+export const UI_BUILD = '0.10.0-airacing-r2/2026-12-08';
 export const MOUNT_LINE = `[beamcomp.ui] grid editor: vue app mounted (ui ${UI_BUILD}, shared vuebase-r1 from /ui/modules/apps/BeamCompShared)`;
 
 // Mount with the CEF console captured: consoleReporter writes there, and BeamNG copies it into beamng.log.

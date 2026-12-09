@@ -21,7 +21,7 @@
 -- crossing arms the finish grace and drives the racing -> finished transition (ADR-0006).
 --
 -- Chat commands handled (leading token; trailing text is the argument):
---   /race [map:|menu:|strip:]<name> [sprint|circuit|drag] [laps] [reverse] [force] [recover[:secs]] [repair[:secs]] [grid=<name>] [car=<model[:config]|random>] [maxhp=<n>] [maxpwr=<n>] [maxkg=<n>] [minkg=<n>] [order=entry|random|last|pwr|championship|quali[:rev]] [quali=<min>] [ai <n> [easy|medium|hard]] [aicar=<model[:config]>] [ailimit=on|off] [aiaggr=/aiskill=/airubber=<0..1>] [seed=random|quali] [all]
+--   /race [map:|menu:|strip:]<name> [sprint|circuit|drag] [laps] [reverse] [force] [recover[:secs]] [repair[:secs]] [grid=<name>] [car=<model[:config]|random>] [maxhp=<n>] [maxpwr=<n>] [maxkg=<n>] [minkg=<n>] [order=entry|random|last|pwr|championship|quali[:rev]] [quali=<min>] [ai <n> [easy|medium|hard]] [aicar=<model[:config]>] [ailimit=on|off] [aiaggr=/aiskill=/airubber=<0..1>] [airacing=on|off] [aioffroad=on|off] [seed=random|quali] [all]
 --                 (each keyword token also accepts any unambiguous prefix: s/c, rev, f, rec/rep)
 --                 vehicle policy (ADR-0032): car=<model[:config]> = one fixed car for everyone (Mode 2);
 --                 car=random = a per-player random car composing with the caps (the exception to car-wins);
@@ -37,6 +37,10 @@
 --                 road-navgraph snap, default; direct = exact custom-navgraph race line, off-road,
 --                 Step-3b). On a custom track airoute=road|line picks WHICH line the AI take (the road
 --                 network between the gates, or the line driven when it was built; ADR-0069).
+--                 airacing=off takes the AI out of the game AI's racing mode (default on) and
+--                 aioffroad=on gives them its off-road drive style (default off); aiskill= sets the
+--                 line parameters the game's own race missions derive from a skill (ADR-0036 amendment
+--                 2026-12-06). All opaque here: the owner's client resolves and applies them.
 --                 AI mix into random and sort by reported pwr; else back of grid.
 --                 ailimit=off frees the AI from the vehicle limit (default on: an AI car over the caps is
 --                 swapped for one that fits, owner-side, feature ai-cars-follow-vehicle-limit).
@@ -8180,7 +8184,8 @@ local RACE_USAGE =
     .. "[maxhp=<n>] [maxpwr=<n>] [maxkg=<n>] [minkg=<n>] "
     .. "[order=entry|random|last|pwr|championship|quali[:rev]] [quali=<min>] "
     .. "[ai <n> [easy|medium|hard]] [aicar=<model[:config]>] [ailimit=on|off] "
-    .. "[aiaggr=/aiskill=/airubber=<0..1>] [aiavoid=on|off] [airoute=snap|direct|road|line] "
+    .. "[aiaggr=/aiskill=/airubber=<0..1>] [aiavoid=/airacing=/aioffroad=on|off] "
+    .. "[airoute=snap|direct|road|line] "
     .. "[seed=random|quali] [all]"
 
 -- Opt-in recover/repair assist hold time (ADR-0017): the seconds the player must hold the key before
@@ -8323,7 +8328,8 @@ end
 -- usage. Both assists default ON at the default hold; a recover:off / repair:off (or :-1 / :false) token
 -- turns one back off (ADR-0017 amendment).
 -- Classify one "ai*=" raw-parameter override token into the BeamNG ai parameter it sets (ADR-0036
--- Etappe B + Step-3b). aggression/skill/rubberband take a [0,1] number (clamped); avoid takes on/off;
+-- Etappe B + Step-3b). aggression/skill/rubberband take a [0,1] number (clamped); avoid, racing (the game
+-- AI's racing mode) and offroad (its off-road drive style) take on/off, relayed and never interpreted;
 -- route takes snap|direct (the AI route variant, default snap: snap = road-navgraph snap, direct = exact
 -- custom-navgraph race line, off-road); limit takes on/off (whether the vehicle limit binds the AI cars,
 -- feature ai-cars-follow-vehicle-limit -- not a driving parameter, so the caller files it apart). Returns
@@ -8342,7 +8348,7 @@ local function parse_ai_param_token(token)
         end
         return key, math.max(0, math.min(1, value))
     end
-    if key == "avoid" or key == "limit" then
+    if key == "avoid" or key == "limit" or key == "racing" or key == "offroad" then
         local lowered = raw:lower()
         if lowered == "on" or lowered == "true" then
             return key, true
@@ -8793,7 +8799,9 @@ local function begin_race_request(player_id, player_name, race_name, overrides, 
         overrides.ai and (" ai=" .. overrides.ai.count
             .. (overrides.ai.explicit and "" or "(default)")
             .. (overrides.ai.preset and (" " .. overrides.ai.preset) or "")
-            .. (overrides.ai.bindLimit == false and " ailimit=off" or "")) or "",
+            .. (overrides.ai.bindLimit == false and " ailimit=off" or "")
+            .. ((overrides.ai.params or {}).racing == false and " airacing=off" or "")
+            .. ((overrides.ai.params or {}).offroad == true and " aioffroad=on" or "")) or "",
         overrides.trackRoute and (" airoute=" .. overrides.trackRoute) or "",
         format and (" format=" .. format.mode) or ""))
 
@@ -11828,8 +11836,12 @@ local function sanitize_overrides(raw)
                     params[key] = math.max(0, math.min(1, value))
                 end
             end
-            if type(raw.ai.params.avoid) == "boolean" then
-                params.avoid = raw.ai.params.avoid
+            -- Opaque switches for the owner's resolver (race/ai.lua resolve_params). An absent one is the
+            -- preset's value there, so nothing is filled in here.
+            for _, key in ipairs({"avoid", "racing", "offroad"}) do
+                if type(raw.ai.params[key]) == "boolean" then
+                    params[key] = raw.ai.params[key]
+                end
             end
             if raw.ai.params.route == "snap" or raw.ai.params.route == "direct" then
                 params.route = raw.ai.params.route
