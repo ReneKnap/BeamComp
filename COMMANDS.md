@@ -121,7 +121,7 @@ and `repair:<secs>` set how long the key has to be held, from 1 to 30 seconds.
 | `ailimit=off` | Lets the computer drivers keep a car that is over the vehicle limit. Without it, such a car is swapped for one that fits. |
 | `aiaggr=<0..1>` | How hard they fight for position. |
 | `aiskill=<0..1>` | How well they take corners and how quickly they make room for a car beside them. |
-| `airubber=<0..1>` | How much they speed up when behind and ease off when ahead. Higher keeps the field together. |
+| `airubber=<0..1>` | How much they speed up when behind and ease off when ahead. Higher keeps the field together. It has no effect in this version. |
 | `aiavoid=on` | Lets them steer around other cars instead of driving into them. `aiavoid=off` switches that off. |
 | `airacing=off` | Takes them out of the racing mode, in which they drive like the opponents in the game's own races and look for a way past a slower car. They are in it unless you switch it off. |
 | `aioffroad=on` | For races mainly on rough ground: they ease off less when the wheels slip. |

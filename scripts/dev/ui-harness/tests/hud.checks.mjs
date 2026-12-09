@@ -360,6 +360,9 @@ export function assertAppJsonUnchanged() {
     const tracked = `client/ui/modules/apps/${APP}/app.json`;
     const base = execFileSync('git', ['-C', REPO_DIR, 'show', `${ANGULAR_BASE}:${tracked}`], { encoding: 'utf8' });
     const now = fs.readFileSync(path.join(REPO_DIR, tracked), 'utf8');
-    assert.equal(now.replace(/\r\n/g, '\n'), base.replace(/\r\n/g, '\n'));
+    // A release moves the hand-mirrored "version" (package.ps1 checks it against PLUGIN_VERSION), so that
+    // one line is left out; everything else must still be the Angular original's.
+    const comparable = (text) => text.replace(/\r\n/g, '\n').replace(/^\s*"version": ".*",\n/m, '');
+    assert.equal(comparable(now), comparable(base));
     assert.equal(JSON.parse(now).interactive, 'no');
 }

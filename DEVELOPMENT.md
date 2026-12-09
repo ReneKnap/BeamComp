@@ -94,7 +94,7 @@ in-game while the client still runs the old zip. `init.lua` carries a `BUILD_MAR
 load:
 
 ```
-I|GELua.beamcomp_init.beamcomp.net| loaded (build 0.10.0-<item>-r1/<date>)
+I|GELua.beamcomp_init.beamcomp.net| loaded (build 0.11.0-<item>-r1/<date>)
 ```
 
 Check for the current marker in `beamng.log` before concluding that a change did not work, and bump the
@@ -109,8 +109,8 @@ the race HUD, the grid editor, the setup panel and the track editor through the 
 records as well:
 
 ```
-I|GELua.beamcomp_init.beamcomp.ui| controls window: vue app mounted (ui 0.10.0-<item>-r1/<date>, shared <version> from /ui/modules/apps/BeamCompShared)
-I|CEF.MainGEUI#/ui/modules/apps/BeamCompShared/errors.js:58| [beamcomp.ui] setup panel: vue app mounted (ui 0.10.0-<item>-r1/<date>, shared <version> from /ui/modules/apps/BeamCompShared)
+I|GELua.beamcomp_init.beamcomp.ui| controls window: vue app mounted (ui 0.11.0-<item>-r1/<date>, shared <version> from /ui/modules/apps/BeamCompShared)
+I|CEF.MainGEUI#/ui/modules/apps/BeamCompShared/errors.js:58| [beamcomp.ui] setup panel: vue app mounted (ui 0.11.0-<item>-r1/<date>, shared <version> from /ui/modules/apps/BeamCompShared)
 ```
 
 A compile failure shows the game's red box and a `[MOD] Runtime compile error in …` line. One such line, or a

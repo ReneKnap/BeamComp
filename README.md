@@ -35,6 +35,8 @@ BeamComp is free and open source.
 - **Qualifying**, if you want a grid order that was earned rather than drawn.
 - **Drag races** on any race or on the game's three drag strips: a Christmas tree start, a timeslip after
   every run, and a knockout bracket over the whole field.
+- **Your own tracks.** Build a track in game with the track editor, save it on the server and race it like
+  any other race.
 - **Championships and class-drop tournaments** across several races in one session.
 - **AI opponents.** Up to 16, with difficulty presets, so a group of three still gets a full field.
 - **Vehicle rules.** Everyone in the same car, everyone in a random car, or free choice within a power
@@ -264,6 +266,28 @@ you close it or your own next heat comes up. Its arrows page through your own la
 Without a saved Drag layout the heats line up two cars side by side on the start line, on a strip one car
 per lane. To build your own, the grid editor has **Drag** beside Forward and Reverse. **Cars per heat**
 sets how many cars run in each heat.
+
+## Your own tracks
+
+`/trackui` opens the track editor, for race admins, on the map you are on. A track is a row of gates. The
+first gate is the start. A sprint finishes at the last gate, a circuit back at the start.
+
+With **Place with: Mouse** you fly the free camera over the map. A click places a gate or selects one,
+dragging moves it, and holding turns and widens it. Delete removes the selected gate, Ctrl+Z undoes, and
+Enter places a gate at the cross in the middle of the screen. With **Place with: Car** each gate goes where
+your car stands, on a button or on a key you set in the `/keys` window. Every gate can then be moved,
+raised, turned and widened in fine steps.
+
+**Save** stores the track on the server under its name. It then appears in the race panel's race list on
+that map and races like any other race, for every player, including those who never opened the editor.
+**Build grid…** opens the grid editor on it.
+
+The AI race your tracks too. They take the road network where it reaches and drive straight from gate to
+gate where it does not, or follow the line you drove while placing the gates from your car. The editor and
+the race panel say which before the start.
+
+Tracks live in `Resources/Server/BeamComp/beamcomp.tracks.json`. The download does not contain that file,
+so an update never touches your tracks.
 
 ## When something looks wrong
 
