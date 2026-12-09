@@ -208,10 +208,10 @@ function M.statics_content(prefab_file)
     return {format = "legacy", content = raw}
 end
 
--- Keep only the SimGroup container line and the cone-vehicle lines of a JSONL prefab; drop the
--- statics/decals/everything else. The inverse of write_statics_only. Returns the kept lines and the
--- cone count. A bad line decodes to nil and is dropped (pcall is the boundary).
-local function filter_jsonl_cones(raw)
+-- Keep only the SimGroup container line and the cone-vehicle lines of a JSONL prefab, at most `max_cones`
+-- of those (nil: all); drop the statics/decals/everything else. The inverse of write_statics_only. Returns the
+-- kept lines and the cone count. A bad line decodes to nil and is dropped (pcall is the boundary).
+local function filter_jsonl_cones(raw, max_cones)
     local kept = {}
     local cones = 0
     for line in (raw .. "\n"):gmatch("(.-)\n") do
@@ -221,7 +221,7 @@ local function filter_jsonl_cones(raw)
             if ok and type(obj) == "table" then
                 if obj.class == SIMGROUP_OBJECT_CLASS then
                     kept[#kept + 1] = trimmed
-                elseif is_cone_object(obj) then
+                elseif is_cone_object(obj) and (not max_cones or cones < max_cones) then
                     kept[#kept + 1] = trimmed
                     cones = cones + 1
                 end
@@ -344,10 +344,13 @@ end
 
 -- Write a cones-only copy of `prefab_file` to `dest_file`: only the cone prop-vehicle objects (plus
 -- the SimGroup wrapper), everything else dropped. Format is chosen by extension -- JSONL for
--- `.prefab.json`, legacy TorqueScript otherwise (ADR-0025). Returns true on success, false (logged) if
--- the file cannot be read/written or has no cones to keep. The host spawns `dest_file` so the
--- quickrace cones exist once and BeamMP syncs them, without re-spawning the track's statics.
-function M.write_cones_only(prefab_file, dest_file)
+-- `.prefab.json`, legacy TorqueScript otherwise (ADR-0025). A JSONL copy keeps at most `max_cones` of them,
+-- the cap the host's capped mission copy has (write_capped, ADR-0020 amendment); a JSONL cone source is a
+-- mission prefab spawned by a host under the relay test switch (race/start.lua host_prop_vehicle_sources), no
+-- shipped quickrace track has one. Returns true on success, false (logged) if the file cannot be read/written
+-- or has no cones to keep. The host spawns `dest_file` so the cones exist once and BeamMP syncs them, without
+-- re-spawning the track's statics.
+function M.write_cones_only(prefab_file, dest_file, max_cones)
     if type(readFile) ~= "function" or type(writeFile) ~= "function" then
         log("W", LOG_TAG, "readFile/writeFile unavailable -- cannot filter prefab")
         return false
@@ -361,7 +364,7 @@ function M.write_cones_only(prefab_file, dest_file)
 
     local kept, cones
     if prefab_file:find("%.prefab%.json$") then
-        kept, cones = filter_jsonl_cones(raw)
+        kept, cones = filter_jsonl_cones(raw, max_cones)
     else
         kept, cones = filter_legacy_cones(raw)
     end

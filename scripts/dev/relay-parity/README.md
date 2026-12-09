@@ -37,10 +37,13 @@ quickrace tracks in both formats, the drag strips) plus three custom tracks made
    in-place update (`M.apply_update`) runs on both, and the states are compared again.
 4. **The probe and the guard:** `M.needs_track` with and without the race, before and after the pull; a client on
    another map refuses the relay.
-5. **The scenery pull:** the issuer serializes the statics (`M.track_content`), the client without the race
+5. **The relay test switch** (`beamcomp_init.relay_test(true)`): a client that has the race builds the same race as
+   one without it, names the switch as the cause, and as the host still spawns its own prop vehicles (four of the
+   cases above).
+6. **The scenery pull:** the issuer serializes the statics (`M.track_content`), the client without the race
    materializes them (`M.absorb_track`), two cases run again, and at the end every pulled file must still hold its
    own race's scenery after every other race pulled its own.
-6. **The sizes:** the encoded `raceData` (max, median, the five largest) and the pulled scenery.
+7. **The sizes:** the encoded `raceData` (max, median, the five largest) and the pulled scenery.
 
 Numbers compare within `P.TOLERANCE` (1e-6): the wire carries 14 significant digits (CLAUDE.md "JSON at
 boundaries"). A table key has to match in type as well, so a list that comes back as an object fails.

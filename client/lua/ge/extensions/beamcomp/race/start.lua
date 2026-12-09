@@ -682,6 +682,15 @@ end
 -- PRIMARY source (local parse becomes the fallback), once the 2-client perf/size check clears it.
 local PREFER_RELAYED_RACE_DATA = false
 
+-- (public) Why a race state was built from the relay: its `relayed` field holds one of these, nil when the race was
+-- parsed here. init.lua tells the player only for MISSING and TEST, the two that mean "this client lacks the track".
+M.RELAYED = {
+    MISSING = "not installed",    -- the race does not resolve here (ADR-0039)
+    TEST = "relay test",          -- the relay test switch treats it as not installed (init.lua M.relay_test)
+    CUSTOM = "custom track",      -- a custom track, raced from the relay on every client (ADR-0069)
+    PREFERRED = "preferred",      -- PREFER_RELAYED_RACE_DATA above
+}
+
 -- Scenery this client pulled from the server, per race: raceId -> the temp vpaths it was materialized to.
 -- Kept for the session, so a track is fetched ONCE however often it is raced. Cleared by an extension
 -- reload, which just means the next race re-pulls it (the server serves it straight from its cache).
@@ -873,30 +882,48 @@ end
 -- Resolve a raceStart payload to its parsed race model + locator (ADR-0039): a client with the file
 -- parses locally (unchanged), a file-less client falls back to the host's relayed definition. The flag
 -- above flips the order so the relayed model can become primary. Returns race, locator, reason, relayed --
--- the last one telling the caller this race was built from the relay, so it knows to make sure the scenery
--- has been pulled (ADR-0046) without re-parsing anything to find out.
+-- the last one nil for a local parse, else the M.RELAYED cause, which tells the caller this race was built from
+-- the relay, so it knows to make sure the scenery has been pulled (ADR-0046) without re-parsing anything to find
+-- out, and whether to tell the player.
 --
 -- A custom track (ADR-0069) takes the relay first on EVERY client, the issuer included: a client's fetched copy
 -- can be an older revision, the relay is the one the issuer validated. A custom track has no scenery to pull.
-local function resolve_race_for_prepare(payload)
+--
+-- `relay_test` is the relay test switch (init.lua M.relay_test): this client has the race but builds it the way a
+-- client without it does, so the relay is its only source and a missing relay refuses the race as it would there.
+-- A custom track is unaffected, it is raced from the relay anyway.
+local function resolve_race_for_prepare(payload, relay_test)
     local has_relayed = type(payload.raceData) == "table"
 
     if (PREFER_RELAYED_RACE_DATA or relays_custom_track(payload.raceData)) and has_relayed then
         local race, locator = race_from_distribution(payload.raceData)
         if race then
-            return race, locator, nil, true
+            local cause = relays_custom_track(payload.raceData) and M.RELAYED.CUSTOM or M.RELAYED.PREFERRED
+            return race, locator, nil, cause
         end
+    end
+
+    if relay_test then
+        local race, locator_or_err = race_from_distribution(payload.raceData)
+        if not race then
+            return nil, nil, "relay test: " .. tostring(locator_or_err)
+        end
+        log("I", LOG_TAG, "race '" .. tostring(locator_or_err.id) .. "' built from the host's relay: the relay "
+            .. "test switch treats it as not installed here")
+        return race, locator_or_err, nil, M.RELAYED.TEST
     end
 
     local race, locator, err = resolve_race(payload)
     if race then
-        return race, locator, nil, false
+        return race, locator, nil, nil
     end
 
     if has_relayed then
         local relayed_race, relayed_locator_or_err = race_from_distribution(payload.raceData)
         if relayed_race then
-            return relayed_race, relayed_locator_or_err, nil, true
+            log("I", LOG_TAG, "race '" .. tostring(relayed_locator_or_err.id) .. "' is not installed here ("
+                .. tostring(err) .. "), built from the host's relay")
+            return relayed_race, relayed_locator_or_err, nil, M.RELAYED.MISSING
         end
         return nil, nil, relayed_locator_or_err
     end
@@ -904,7 +931,31 @@ local function resolve_race_for_prepare(payload)
     return nil, nil, err
 end
 
--- Build the race-start state for a raceStart payload, or return nil plus a reason.
+-- The race's prop vehicles for a host under the relay test switch. The race comes from the relay as on a client
+-- without the track, and its statics from the pull like anybody's; but this client is still the host, and the host
+-- spawns the cones and grinders for BeamMP to sync to everyone (ADR-0020). So they come from its own files, as
+-- cones-only copies (props.load's cone source): every mission prefab a normal host would spawn for `direction`
+-- (the cones ride inside them) and the quickrace cone source. Empty, with a W line, when the host cannot read its
+-- own race.
+local function host_prop_vehicle_sources(payload, direction)
+    local race, _, err = resolve_race(payload)
+    if not race then
+        log("W", LOG_TAG, "relay test: the host cannot read its own race files (" .. tostring(err)
+            .. "), no prop vehicles spawned")
+        return {}
+    end
+    local sources = {}
+    for _, file in ipairs(direction_prefabs(race.props.prefabFiles, direction)) do
+        if file:find("%.prefab%.json$") then
+            sources[#sources + 1] = file
+        end
+    end
+    for _, file in ipairs(race.props.coneFiles or {}) do
+        sources[#sources + 1] = file
+    end
+    return sources
+end
+
 -- Build the qualifying descriptor for a quali event (ADR-0041), or nil for a normal race. The quali plan
 -- is an unbounded-lap circuit plan (sized to the window so a driver can't run it out) so they keep lapping
 -- and setting lap times for the whole session; the real race plan drives the actual race after qualifying.
@@ -931,12 +982,15 @@ local function quali_for(payload, race_checkpoints, mode, race_plan)
     return {duration = duration, plan = plan, laps = laps, mode = mode, staged = staged}
 end
 
-function M.prepare(payload)
+-- (public) Build the race-start state for a raceStart payload, or return nil plus a reason. `options.relay_test` is
+-- the relay test switch (init.lua M.relay_test): build the race as a client without it would.
+function M.prepare(payload, options)
     if type(payload) ~= "table" or type(payload.race) ~= "string" then
         return nil, "malformed raceStart payload"
     end
+    local relay_test = type(options) == "table" and options.relay_test == true
 
-    local race, locator, err, relayed = resolve_race_for_prepare(payload)
+    local race, locator, err, relayed = resolve_race_for_prepare(payload, relay_test)
     if not race then
         return nil, err
     end
@@ -1081,16 +1135,18 @@ function M.prepare(payload)
         -- normal race / circuit quali (no separate ramp).
         rampPose = ramp_pose,
         roster = roster,
-        -- This race was built from the host's relayed definition, i.e. we do NOT have the track installed
+        -- Why this race was built from the host's relayed definition (M.RELAYED), nil when it was parsed here
         -- (ADR-0039). The caller uses it to make sure the scenery has actually been pulled (ADR-0046):
         -- with an empty prefabFiles the pull is still in flight (or was missed), and the props are loaded
         -- as soon as it lands. A client that parsed locally never needs any of that.
-        relayed = relayed or nil,
+        relayed = relayed,
         prefabFiles = direction_prefabs(race.props.prefabFiles, direction),
         -- The host-only cone source (ADR-0025): the quickrace track prefab whose cone vehicles the host
         -- spawns once for BeamMP to sync. Empty for missions (their cones ride in prefabFiles). Not run
-        -- through direction_prefabs -- track prefabs are not forward/reverse-named.
-        coneFiles = race.props.coneFiles or {},
+        -- through direction_prefabs -- track prefabs are not forward/reverse-named. A host under the relay test
+        -- switch spawns its statics from the pull, so its prop vehicles come from here (host_prop_vehicle_sources).
+        coneFiles = (relayed == M.RELAYED.TEST and payload.propOwner == true)
+            and host_prop_vehicle_sources(payload, direction) or race.props.coneFiles or {},
         -- Ordered, visible-only checkpoints with a stable 0-based index (ADR-0005); consumed by
         -- the racing-phase checkpoint detector (race/checkpoints.lua). Reversed for a reverse race.
         checkpoints = race_checkpoints,
@@ -1295,8 +1351,9 @@ end
 -- (then it has no prefab files to spawn) and has not already pulled it this session. Discovery-only --
 -- no parse -- so answering a probe stays cheap on the clients that DO have the track, which is everyone,
 -- normally. A local file that exists but fails to parse slips through here; the backstop at race start
--- (state.relayed with no prefabFiles, init.lua) catches exactly that case.
-function M.needs_track(race_id)
+-- (state.relayed with no prefabFiles, init.lua) catches exactly that case. `relay_test` is the relay test switch
+-- (init.lua M.relay_test): the race counts as not installed here.
+function M.needs_track(race_id, relay_test)
     if type(race_id) ~= "string" or race_id == "" then
         return false
     end
@@ -1304,7 +1361,7 @@ function M.needs_track(race_id)
     if track_cache[race_id] or customtrack.is_custom_id(race_id) then
         return false
     end
-    return M.resolve_id(race_id) == nil
+    return relay_test == true or M.resolve_id(race_id) == nil
 end
 
 -- The scenery for `race_id`, serialized for a client that lacks it (ADR-0039 decision 2: statics only --

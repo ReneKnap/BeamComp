@@ -92,6 +92,9 @@ P.CASES = {
 -- The cases run again once the scenery is pulled.
 P.AFTER_PULL = {1, 3}
 
+-- The cases run under the relay test switch (init.lua M.relay_test), on a client that has the race.
+P.SWITCH_CASES = {1, 3, 10, 12}
+
 -- One in-place change of the staged race (M.apply_update), applied to both states after every case.
 P.UPDATE = {laps = 7, recoverEnabled = true, recoverHoldSeconds = 4, startMode = "f1", jumpPenaltySeconds = 5,
     quali = {duration = 420}}
@@ -287,15 +290,30 @@ local function note(result, label, list)
     end
 end
 
+-- M.prepare and M.apply_update, a throw caught and turned into a refusal that names it: a relayed model that makes
+-- the race start throw is a difference like any other, and the run goes on to the next race.
+local function prepare(payload, options)
+    local ok, race, err = pcall(start.prepare, payload, options)
+    if not ok then
+        return nil, "threw: " .. tostring(race)
+    end
+    return race, err
+end
+
+local function apply_update(race, update)
+    local ok, changes = pcall(start.apply_update, race, update)
+    return ok and changes or {threw = tostring(changes)}
+end
+
 -- M.prepare on both clients for one case, the states compared, then the same in-place update on both.
 local function run_case(locator, case, encoded, phase, result)
     -- The local client of a custom track parses the record it fetched: without the relay, since a custom race
     -- takes the relay first on every client (ADR-0069).
     local local_encoded = (not is_custom(locator)) and encoded or nil
     P.file_less = false
-    local mine, mine_err = start.prepare(payload_for(locator, case, local_encoded))
+    local mine, mine_err = prepare(payload_for(locator, case, local_encoded))
     P.file_less = true
-    local theirs, theirs_err = start.prepare(payload_for(locator, case, encoded))
+    local theirs, theirs_err = prepare(payload_for(locator, case, encoded))
     P.file_less = false
     result.cases = result.cases + 1
     local label = case.label .. " (" .. phase .. ")"
@@ -307,8 +325,12 @@ local function run_case(locator, case, encoded, phase, result)
     end
     local out = {}
     compare_states(mine, theirs, phase, out)
-    local mine_changes = start.apply_update(mine, deepcopy(P.UPDATE))
-    local theirs_changes = start.apply_update(theirs, deepcopy(P.UPDATE))
+    local cause = is_custom(locator) and start.RELAYED.CUSTOM or start.RELAYED.MISSING
+    if theirs.relayed ~= cause then
+        out[#out + 1] = {"state.relayed (cause)", describe(cause), describe(theirs.relayed)}
+    end
+    local mine_changes = apply_update(mine, deepcopy(P.UPDATE))
+    local theirs_changes = apply_update(theirs, deepcopy(P.UPDATE))
     compare(mine_changes, theirs_changes, "update", out)
     compare_states(mine, theirs, phase, out)
     note(result, label, out)
@@ -330,12 +352,58 @@ local function check_needs_track(locator, expect_without, phase, result)
     end
 end
 
+-- The relay test switch (init.lua M.relay_test): a client that HAS the race builds it as one without it does,
+-- names the switch as the cause, keeps the host's prop vehicles when it is the host, and pulls the scenery.
+local function check_switch(locator, encoded, result)
+    local cause = is_custom(locator) and start.RELAYED.CUSTOM or start.RELAYED.TEST
+    local local_encoded = (not is_custom(locator)) and encoded or nil
+    P.file_less = false
+    for _, index in ipairs(P.SWITCH_CASES) do
+        local case = P.CASES[index]
+        local mine = prepare(payload_for(locator, case, local_encoded))
+        local theirs, err = prepare(payload_for(locator, case, encoded), {relay_test = true})
+        local host_payload = payload_for(locator, case, encoded)
+        host_payload.propOwner = true
+        local host = prepare(host_payload, {relay_test = true})
+        result.cases = result.cases + 1
+        local out = {}
+        if not mine or not theirs or not host then
+            if (mine == nil) ~= (theirs == nil) or (mine == nil) ~= (host == nil) then
+                out[#out + 1] = {"prepare", mine and "ok" or "refused", describe(err or "ok")}
+            end
+        else
+            compare_states(mine, theirs, "before pull", out)
+            if theirs.relayed ~= cause then
+                out[#out + 1] = {"state.relayed (cause)", describe(cause), describe(theirs.relayed)}
+            end
+            -- The host spawns what a normal host spawns of prop vehicles: its mission prefabs' cones and its
+            -- quickrace cone source, from its own files.
+            local sources = {}
+            for _, file in ipairs(mine.prefabFiles) do
+                if file:find("%.prefab%.json$") then
+                    sources[#sources + 1] = file
+                end
+            end
+            for _, file in ipairs(mine.coneFiles) do
+                sources[#sources + 1] = file
+            end
+            compare(sources, host.coneFiles, "state.coneFiles (host)", out)
+        end
+        note(result, case.label .. " (relay test switch)", out)
+    end
+    local wants = start.needs_track(locator.id, true)
+    if wants ~= not is_custom(locator) then
+        note(result, "needs_track", {{"relay test switch, before pull", tostring(not is_custom(locator)),
+            tostring(wants)}})
+    end
+end
+
 -- A client on another map refuses the relayed race instead of placing cars at another map's coordinates.
 local function check_map_guard(locator, encoded, result)
     local map = H.level
     H.level = "relay_parity_elsewhere"
     P.file_less = true
-    local race, err = start.prepare(payload_for(locator, P.CASES[1], encoded))
+    local race, err = prepare(payload_for(locator, P.CASES[1], encoded))
     P.file_less = false
     H.level = map
     if race or not tostring(err):find("race is on map", 1, true) then
@@ -387,6 +455,7 @@ local function check_race(locator, run)
         run_case(locator, case, encoded, "before pull", result)
     end
     check_map_guard(locator, encoded, result)
+    check_switch(locator, encoded, result)
 
     local written, scenery_bytes = pull_scenery(locator, result)
     run.pulled[locator.id] = written
@@ -502,9 +571,9 @@ function P.run(filter, verbose)
             end
         end
     end
-    lines[#lines + 1] = string.format("cases: %d prepare pairs over %d races (%d matrix cases per race, %d after "
-        .. "the pull, plus the model, the probe, the map guard and the pulled files)", cases, checked, #P.CASES,
-        #P.AFTER_PULL)
+    lines[#lines + 1] = string.format("cases: %d compared race starts over %d races (per race %d matrix cases, %d "
+        .. "under the relay test switch, %d after the pull; plus the model, the probe, the map guard and the pulled "
+        .. "files)", cases, checked, #P.CASES, #P.SWITCH_CASES, #P.AFTER_PULL)
     local keys = {}
     for key in pairs(patterns) do
         keys[#keys + 1] = key
