@@ -31,9 +31,10 @@ M.STALL_SECONDS = 5.0
 -- ramming a wall), which the standstill rule never sees. Ground is the run's farthest distance, and it counts
 -- once it moves PROGRESS_GAIN past the point where the clock last restarted: a wreck's rocking and a nose
 -- crumpling into a wall move it by centimetres to about a metre, a car driving on above STALL_SPEED covers it in
--- under two seconds. The own car's count starts at PROGRESS_WARN_AT (the race's stall.WINDOW / stall.WARN_AT).
-M.PROGRESS_SECONDS = 15.0
-M.PROGRESS_WARN_AT = 5.0
+-- under two seconds. The own car's count starts at PROGRESS_WARN_AT, so it shows the last ten seconds, as long as
+-- the race's AFK count (stall.WINDOW - stall.WARN_AT).
+M.PROGRESS_SECONDS = 30.0
+M.PROGRESS_WARN_AT = 20.0
 M.PROGRESS_GAIN = 2.0
 
 -- How many route segments ahead of the last one a position is matched against, and how many behind. A car

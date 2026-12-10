@@ -6,7 +6,7 @@
 import { asArray } from '../BeamCompShared/lists.js';
 import { isSet } from './format.js';
 
-// `afk`: a run that gained no ground for 15 s (ADR-0067 amendment 2026-12-10).
+// `afk`: a run that gained no ground for 30 s (ADR-0067 amendment 2026-12-10).
 const DRAG_RESULT_TEXT = { win: 'Win', loss: 'Loss', red: 'Red light', time: 'Time', noTime: 'No time', afk: 'AFK' };
 
 export function dragSeconds(s) {

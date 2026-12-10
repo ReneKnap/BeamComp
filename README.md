@@ -257,7 +257,7 @@ behind the start. The final placement follows the round each driver reached and 
 
 A heat ends 15 seconds after its first car finishes, or when its time runs out: 45 seconds on a strip,
 more on a long route. A car still out then ranks by how far it got. A run also ends where the car is when
-it stands still for 5 seconds, or when it gains no ground for 15 seconds. The last 10 of those 15 seconds
+it stands still for 5 seconds, or when it gains no ground for 30 seconds. The last 10 of those 30 seconds
 count down on your screen, and the timeslip shows AFK for that run.
 
 After every run the timeslip shows the reaction time, the marks the run passes (60 ft, 330 ft, 1/8 mile,
