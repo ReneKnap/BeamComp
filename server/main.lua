@@ -141,6 +141,9 @@ drag.FINISH_GRACE = 20.0   -- after the first clean finish the cars still out ge
 drag.REPORT_SLACK = 5.0    -- after a cut the server waits this long for the last reports
 drag.RESULT_SHOW = 6.0     -- the timeslip stands before the cars go back to the queue
 drag.HOLD_GAP = 2.0        -- from the return to the queue to the next heat
+-- The reason a client reports for a run its no-progress rule ended (race/dragrun.lua, hand-mirrored like MSG_RUN):
+-- the one value of a run's reason the server reads, for the result `afk` (ADR-0067 amendment 2026-12-10).
+drag.AFK_REASON = "afk"
 
 -- The one place the release version lives. scripts/package.ps1 reads this line to name the download,
 -- so the number a user sees on the zip is the number the server reports back with /beamcomp. Bump it
@@ -7801,15 +7804,18 @@ function drag.decide(cur)
     end
     for place, id in ipairs(heat.order) do
         local run = heat.runs[id]
+        -- A run that gained no ground ended AFK: its timeslip says so instead of loss or no time. A red light
+        -- stays the reason a run lost, and a winner stays the winner.
+        local afk = run ~= nil and run.final and run.reason == drag.AFK_REASON
         local result
         if heat.qual then
-            result = (run and run.finished) and "time" or "noTime"
+            result = (run and run.finished) and "time" or (afk and "afk") or "noTime"
         elseif place == 1 then
             result = "win"
         elseif run and run.final and run.redLight then
             result = "red"
         else
-            result = "loss"
+            result = afk and "afk" or "loss"
         end
         heat.results[id] = result
     end
@@ -7967,7 +7973,7 @@ function drag.handle_run(player_id, payload)
         cur.cut_at = now() + drag.FINISH_GRACE
     end
     log_info("beamcomp.drag", string.format("heat %d: %s %s%s%s", cur.seq, drag.name_of(id),
-        run.final and "final" or "partial", run.redLight and " red light" or "",
+        run.final and ("final (" .. tostring(run.reason) .. ")") or "partial", run.redLight and " red light" or "",
         run.total and string.format(" %.3f (rt %.3f)", run.total, run.rt or 0) or ""))
     broadcast_event(drag.MSG_HEAT, drag.heat_payload(cur))
 end

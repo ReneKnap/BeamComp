@@ -3571,11 +3571,21 @@ function M.drag.handle_heat(payload)
             state.told[payload.heat] = true
             table.insert(state.own, 1, payload)
             state.own[M.drag.OWN_SLIPS + 1] = nil
-            if M.drag.RESULT_TEXT[entrant.result] then
-                notice.say(M.drag.RESULT_TEXT[entrant.result], "info")
+            local text = M.drag.RESULT_TEXT[M.drag.said_result(entrant.result, payload.qual)]
+            if text then
+                notice.say(text, "info")
             end
         end
     end
+end
+
+-- The result a driver hears for his decided heat. A run the no-progress rule ended reads AFK on the timeslip; he
+-- was already told why when it ended, so he hears what it cost him: the heat, or the qualifying time.
+function M.drag.said_result(result, qual)
+    if result == "afk" then
+        return qual and "noTime" or "loss"
+    end
+    return result
 end
 
 function M.drag.handle_bracket(payload)

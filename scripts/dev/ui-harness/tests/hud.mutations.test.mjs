@@ -11,6 +11,7 @@ import { createVfs } from '../lib/vfs.mjs';
 import { installDom } from '../lib/dom.mjs';
 import { assertParity } from './hud.scenarios.mjs';
 import {
+    assertAfkResult,
     assertNoPerFrameReactivity,
     assertNoTitleAttribute,
     assertPureFunctionsMatch,
@@ -142,6 +143,13 @@ const MUTATIONS = [
         find: '    if (next === 0 && view.latestIsOwn) {',
         replace: '    if (false) {',
         check: parity('drag: the strip, the timeslip and the bracket'),
+    },
+    {
+        what: 'a drag run that gained no ground reads nothing on its timeslip',
+        file: `${HUD}/drag.js`,
+        find: ", afk: 'AFK' };",
+        replace: ' };',
+        check: assertAfkResult,
     },
     {
         what: 'the live board decides "which row is me" by name',

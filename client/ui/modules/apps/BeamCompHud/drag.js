@@ -1,12 +1,13 @@
 // The drag race's view (ADR-0067). GE pushes raw numbers on `hud.drag` (init.lua M.drag.snapshot); the view is
 // built once per push here, so the templates only bind. Times are seconds to the thousandth, speeds m/s shown in
 // km/h or mph by the game's own unit setting. Ported from the Angular HUD (app.js) with the same output for every
-// input (tests/hud.pure.test.mjs).
+// input it knew (tests/hud.checks.mjs); the `afk` result came after the port.
 
 import { asArray } from '../BeamCompShared/lists.js';
 import { isSet } from './format.js';
 
-const DRAG_RESULT_TEXT = { win: 'Win', loss: 'Loss', red: 'Red light', time: 'Time', noTime: 'No time' };
+// `afk`: a run that gained no ground for 15 s (ADR-0067 amendment 2026-12-10).
+const DRAG_RESULT_TEXT = { win: 'Win', loss: 'Loss', red: 'Red light', time: 'Time', noTime: 'No time', afk: 'AFK' };
 
 export function dragSeconds(s) {
     return isSet(s) ? s.toFixed(3) : '--';
