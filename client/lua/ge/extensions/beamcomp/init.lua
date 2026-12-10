@@ -467,8 +467,9 @@ M.state = {
     -- AFK count {seconds, hint}, plus the shared seconds-to-next-repaint clock. nil when nothing stands.
     --
     -- afk_notice is the odd one out and deliberately so: it carries no `remaining`, because it is a
-    -- MEASUREMENT and not a message. stall.check raises it, moves it and drops it; notice.step only keeps
-    -- it painted and enforces that it never stands without M.state.grace.
+    -- MEASUREMENT and not a message. stall.check raises it, moves it and drops it (in a drag heat
+    -- M.drag.step_count does, for the own run's no-progress count); notice.step only keeps it painted and
+    -- enforces that it never stands without M.state.grace or the own drag run it counts for.
     --
     -- ADR-0052 contract: pure transients whose teardown value IS their literal value here, and
     -- teardown_race_world calls notice.clear(), which also pushes the CLEARING frame to the app -- so a GE
@@ -711,6 +712,11 @@ end
 -- clear sites. M.state.grace alone does not say "running": the `finished` transition leaves it standing,
 -- and stall.step is only called in racing and qualifying, so a count raised in the last seconds of the
 -- grace stood through the final standings until the lobby. Hence the phase test, the one stall.step makes.
+--
+-- The drag run's no-progress count (M.drag.step_count) stands on the same surface without any finish timer, so
+-- the own drag run while it is measured is the count's second owner. That is also what drops it on every way a
+-- run or a heat ends (finish, stopped, limit, cut, gone, the next stage, hold, the finished phase, teardown):
+-- none of them leaves the own run measured.
 function notice.step(dt)
     local line = M.state.notice
     local readout = M.state.cp_readout
@@ -718,8 +724,9 @@ function notice.step(dt)
         return
     end
     local expired = false
-    local timer_running = M.state.grace ~= nil
-        and (M.state.phase == "racing" or M.state.phase == "qualifying")
+    local timer_running = (M.state.grace ~= nil
+        and (M.state.phase == "racing" or M.state.phase == "qualifying"))
+        or M.drag.own_run_live()
     if M.state.afk_notice and not timer_running then
         M.state.afk_notice = nil
         expired = true
@@ -3008,6 +3015,10 @@ M.drag.AI_PITCH_HARD = 0.55
 M.drag.AI_THROTTLE_MIN = 0.5
 -- How many of his own timeslips a driver can page back through.
 M.drag.OWN_SLIPS = 5
+-- The own run's no-progress count (race/dragrun.lua PROGRESS_*, ADR-0067 amendment 2026-12-10): the line under
+-- "AFK in N" on the race's centred AFK surface, and the one line when the rule ends the run.
+M.drag.AFK_HINT = "drive on, or your run ends here"
+M.drag.AFK_END = "No progress for %d seconds. Your run is over."
 
 -- Keep the game's own drag start off a strip for a race on it, whatever its mode (handle_race_start, before
 -- the field is placed). The freeroam facility starts its drag race on any frame a player's car stands within
@@ -3188,6 +3199,7 @@ function M.drag.track(key, entrant, veh, car)
         car = car,
         launched = false,
         throttle = 1,
+        counting = false, -- the own run's no-progress count stands (M.drag.step_count)
         detector = (not state.strip and race.plan) and checkpoints.new(race.plan) or nil,
         tracker = M.dragrun.new({
             origin = pos or (pose and pose.pos) or state.route.points[1],
@@ -3338,6 +3350,39 @@ function M.drag.step_finish(run, pos)
         gate.pos, gate.normal))
 end
 
+-- Whether the local driver's own run is being measured right now: what his no-progress count belongs to.
+function M.drag.own_run_live()
+    local state = M.state.drag
+    local run = M.state.phase == "drag" and state and state.runs.own
+    if not run then
+        return false
+    end
+    return not run.tracker.done
+end
+
+-- The own run's no-progress count on the centred AFK surface: shown from PROGRESS_WARN_AT without progress to the
+-- end of the run, dropped the moment the car gains ground or the run ends. Never for an AI. Logged on its edges.
+function M.drag.step_count(run, now)
+    local left = M.dragrun.progress_left(run.tracker, now)
+    if left then
+        if not run.counting then
+            run.counting = true
+            log("I", M.drag.LOG_TAG, string.format("own run: no progress for %.0f s, ends in %.1f s unless it gains"
+                .. " ground", M.dragrun.PROGRESS_WARN_AT, left))
+        end
+        stall.show_countdown(left, M.drag.AFK_HINT)
+        return
+    end
+    if not run.counting then
+        return
+    end
+    run.counting = false
+    if not run.tracker.done then
+        log("I", M.drag.LOG_TAG, "own run gains ground again, its AFK count is withdrawn")
+    end
+    stall.clear_countdown()
+end
+
 function M.drag.step_run(key, run, now)
     local state = M.state.drag
     if run.car and not run.launched and now >= state.clock.green + run.reaction then
@@ -3355,9 +3400,14 @@ function M.drag.step_run(key, run, now)
             if key == "own" then
                 notice.say("Red light. You left before green.", "warning")
             end
+        elseif event == "afk" and key == "own" then
+            notice.say(string.format(M.drag.AFK_END, M.dragrun.PROGRESS_SECONDS), "warning")
         end
     end
     M.drag.step_finish(run, pos)
+    if key == "own" then
+        M.drag.step_count(run, now)
+    end
     if run.tracker.done then
         M.drag.report(key, run)
         if run.car then
@@ -3699,13 +3749,17 @@ end
 -- a ten-second count would be the wrong seam -- the count would outlive the standstill that justifies it.
 --
 -- Repainted only when the displayed second changes, so a 10 s count costs ten pushes, not 600.
-function stall.show_countdown(remaining)
+--
+-- `hint` is the line under the count: stall.HINT unless the caller names its own. The drag run's no-progress
+-- count is the one other caller (M.drag.step_count, ADR-0067 amendment 2026-12-10): the same surface, its own line.
+function stall.show_countdown(remaining, hint)
     local seconds = math.max(0, math.ceil(remaining))
+    local line = hint or stall.HINT
     local shown = M.state.afk_notice
-    if shown and shown.seconds == seconds then
+    if shown and shown.seconds == seconds and shown.hint == line then
         return
     end
-    M.state.afk_notice = {seconds = seconds, hint = stall.HINT}
+    M.state.afk_notice = {seconds = seconds, hint = line}
     if not shown then
         -- Only on the arming push, and for the same reason notice.say does it: the HUD app mounts
         -- best-effort (ADR-0012 section 3), so the surface has to be on the layout before the first
