@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.11.0 Early Access (2026-12-09)
+## 0.11.0 Early Access (2026-12-10)
 
 ### New
 
@@ -8,7 +8,9 @@
   strips on Hirochi Raceway, West Coast USA and Gridmap are races of their own. Each heat starts on a
   Christmas tree, every run gets a timeslip, and a knockout bracket runs through the whole field, players
   and AI alike. **Seeding** draws the first round at random or from one timed pass each. The grid editor
-  has a **Drag** layout beside Forward and Reverse. See "Drag races" in the README.
+  has a **Drag** layout beside Forward and Reverse. A heat ends 15 seconds after its first car finishes,
+  and a car that gains no ground for 30 seconds, after a crash for example, ends its run where it is,
+  with the last 10 seconds counting down on screen. See "Drag races" in the README.
 - **Build your own track.** `/trackui` opens the track editor. Fly the free camera over the map and click
   the gates into place, or drive and set them from your car. Gates can be dragged, turned and widened, and
   Ctrl+Z undoes. A track is saved on the server under a name and is raced like any other race, by every
