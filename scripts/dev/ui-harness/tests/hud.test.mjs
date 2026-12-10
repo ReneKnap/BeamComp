@@ -5,6 +5,7 @@
 import test from 'node:test';
 import { installDom } from '../lib/dom.mjs';
 import {
+    assertAfkResult,
     assertAppJsonUnchanged,
     assertFrameWarning,
     assertHookGuard,
@@ -20,6 +21,10 @@ await installDom();
 
 test('hud: every pure function gives what the Angular original gave', async () => {
     await assertPureFunctionsMatch();
+});
+
+test('hud: a drag run that gained no ground reads AFK on its timeslip', async () => {
+    await assertAfkResult();
 });
 
 test('hud: the mount line proves the Vue HUD, its build and the shared helpers', async () => {

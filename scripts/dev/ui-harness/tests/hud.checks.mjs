@@ -217,6 +217,22 @@ export async function assertPureFunctionsMatch({ vfs = createVfs() } = {}) {
     }
 }
 
+// A run that gained no ground reads AFK in its result cell (ADR-0067 amendment 2026-12-10). The Angular HUD never had
+// the value, so the comparison above cannot speak for it; its neighbours are read beside it, so a slip in the table
+// shows as the wrong cell.
+export async function assertAfkResult({ vfs = createVfs() } = {}) {
+    const { dragTimeslip } = await portPureFunctions(vfs);
+    const entrants = ['win', 'afk', 'loss', 'noTime', 'red'].map((result, i) => ({ id: i, name: `D${i}`, result }));
+    const slip = dragTimeslip(heat(7, entrants), [], false, 'b');
+    assert.deepEqual(JSON.parse(JSON.stringify(slip.results)), [
+        { text: 'Win', kind: 'win' },
+        { text: 'AFK', kind: 'afk' },
+        { text: 'Loss', kind: 'loss' },
+        { text: 'No time', kind: 'noTime' },
+        { text: 'Red light', kind: 'red' },
+    ]);
+}
+
 // ---- the mount line, the hook guard, the listeners ------------------------------------------------------------------
 
 // The UI half of the build proof, and the heartbeat as the first word to GE.

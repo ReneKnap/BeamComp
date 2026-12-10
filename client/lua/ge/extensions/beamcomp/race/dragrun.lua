@@ -9,7 +9,8 @@
 --   * the run of one car (M.new / M.sample / M.report): fed its position and speed each frame, it finds the
 --     reaction (the beam crossing relative to green, negative = red light), the ET at every distance timer
 --     from that crossing, the trap speeds, the finish, and the end of a run that does not finish (standing
---     still for STALL_SECONDS after green, the run limit, or the server's cut).
+--     still for STALL_SECONDS after green, no ground gained for PROGRESS_SECONDS, the run limit, or the
+--     server's cut).
 -- The rules are the game's own (gameplay/drag/times.lua, phaseHandlers.lua): the deciding time is R/T + the
 -- finish ET. Every distance is the car's travel ALONG ITS ROUTE from where it stood when the tree started
 -- (M.route / M.along_route): on a strip the route is the straight from the stage line to the 1/4 mile and the
@@ -24,6 +25,17 @@ local M = {}
 -- stationaryTooLong, 1 m/s for 5 s).
 M.STALL_SPEED = 1.0
 M.STALL_SECONDS = 5.0
+
+-- A car that gains no ground along its route for PROGRESS_SECONDS after green ends its run where it stands, with
+-- the reason "afk": the wreck that keeps moving without getting anywhere (rocking, sliding, reversing, spinning,
+-- ramming a wall), which the standstill rule never sees. Ground is the run's farthest distance, and it counts
+-- once it moves PROGRESS_GAIN past the point where the clock last restarted: a wreck's rocking and a nose
+-- crumpling into a wall move it by centimetres to about a metre, a car driving on above STALL_SPEED covers it in
+-- under two seconds. The own car's count starts at PROGRESS_WARN_AT, so it shows the last ten seconds, as long as
+-- the race's AFK count (stall.WINDOW - stall.WARN_AT).
+M.PROGRESS_SECONDS = 30.0
+M.PROGRESS_WARN_AT = 20.0
+M.PROGRESS_GAIN = 2.0
 
 -- How many route segments ahead of the last one a position is matched against, and how many behind. A car
 -- covers well under one segment per frame, and the window keeps a circuit's start from matching its own
@@ -148,8 +160,10 @@ function M.new(opts)
         finished = false,
         finish_time = nil, -- the local time of the finish crossing
         still_since = nil, -- when the car last went below STALL_SPEED after green
+        progress_mark = nil, -- the farthest distance the no-progress clock last restarted at
+        progress_since = nil, -- when it restarted (green the first time)
         done = false,
-        reason = nil,      -- "finish", "stopped", "limit", "cut" or "gone"
+        reason = nil,      -- "finish", "stopped", "afk", "limit", "cut" or "gone"
     }
 end
 
@@ -165,6 +179,17 @@ end
 local function end_run(tracker, reason)
     tracker.done = true
     tracker.reason = reason
+end
+
+-- Run the no-progress clock one sample after green: it restarts when the farthest point has moved PROGRESS_GAIN past
+-- its mark, and its first start is green itself. Whether it has now run PROGRESS_SECONDS.
+local function no_progress(tracker, t)
+    if tracker.progress_since == nil then
+        tracker.progress_mark, tracker.progress_since = tracker.farthest, tracker.green
+    elseif tracker.farthest >= tracker.progress_mark + M.PROGRESS_GAIN then
+        tracker.progress_mark, tracker.progress_since = tracker.farthest, t
+    end
+    return t - tracker.progress_since >= M.PROGRESS_SECONDS
 end
 
 -- Fold every timer crossed between the previous sample and this one.
@@ -183,7 +208,8 @@ end
 
 -- (public) Feed one sample: the local time `t`, the car's position {x, y, z} and its speed (m/s). Returns the
 -- events this sample produced, in order: "leave" (the beam crossed), "jump" (crossed before green: a red
--- light), "finish" (a strip's), "stopped", "limit". A done tracker takes no more samples.
+-- light), "finish" (a strip's), "limit", "stopped", "afk". A done tracker takes no more samples. The standstill
+-- rule is asked before the no-progress rule, so a car that stands still ends "stopped" after STALL_SECONDS.
 function M.sample(tracker, t, pos, speed)
     local events = {}
     if tracker.done then
@@ -234,11 +260,27 @@ function M.sample(tracker, t, pos, speed)
         if t - tracker.still_since >= M.STALL_SECONDS then
             end_run(tracker, "stopped")
             events[#events + 1] = "stopped"
+            return events
         end
     else
         tracker.still_since = nil
     end
+    if no_progress(tracker, t) then
+        end_run(tracker, "afk")
+        events[#events + 1] = "afk"
+    end
     return events
+end
+
+-- (public) The seconds left before the no-progress rule ends this run at the local time `t`, once the run has gone
+-- PROGRESS_WARN_AT without gaining ground (the own car's count); nil before green, while it gains ground and once
+-- the run is over. Reads the clock as the last sample left it.
+function M.progress_left(tracker, t)
+    local since = tracker.progress_since
+    if tracker.done or since == nil or t - since < M.PROGRESS_WARN_AT then
+        return nil
+    end
+    return math.max(0, M.PROGRESS_SECONDS - (t - since))
 end
 
 -- (public) The car crossed its finish at local time `t` (a strip's distance, or the race's own finish line the
