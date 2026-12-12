@@ -4,19 +4,11 @@
 
 ### New
 
-- **Drag races.** Any race runs as a drag race when you pick **Drag** as its Mode, and the game's three drag
-  strips on Hirochi Raceway, West Coast USA and Gridmap are races of their own. Each heat starts on a
-  Christmas tree, every run gets a timeslip, and a knockout bracket runs through the whole field, players
-  and AI alike. **Seeding** draws the first round at random or from one timed pass each. The grid editor
-  has a **Drag** layout beside Forward and Reverse. A heat ends 15 seconds after its first car finishes,
-  and a car that gains no ground for 30 seconds, after a crash for example, ends its run where it is,
-  with the last 10 seconds counting down on screen. See "Drag races" in the README.
-- **Build your own track.** `/trackui` opens the track editor. Fly the free camera over the map and click
-  the gates into place, or drive and set them from your car. Gates can be dragged, turned and widened, and
-  Ctrl+Z undoes. A track is saved on the server under a name and is raced like any other race, by every
-  player, also by those who never opened the editor. The AI race it too: on the road network where one
-  reaches, straight from gate to gate where none does. The editor and the race panel say which before the
-  start.
+- **Drag races.** **Drag** as the Mode turns any race into a knockout bracket of heats, with a Christmas
+  tree start and a timeslip for every run. The game's three drag strips are races of their own.
+- **Build your own track.** **New…** next to the race in the race panel opens the track editor. Place the
+  gates with the mouse or from your car, and the saved track is in the race list for every player, the AI
+  included.
 - **Car lists.** `beamcomp.carlists.ini` holds whitelists and blacklists of cars you write by hand. Pick one
   under **Vehicle restrictions** and it applies to random cars, to the cars players bring and to the AI.
 - **A Give up button** in the race HUD. The first click asks, the second gives up.

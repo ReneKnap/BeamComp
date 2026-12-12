@@ -33,10 +33,8 @@ BeamComp is free and open source.
 - **Live race information.** Next checkpoint, your position, your time, and the standings of everyone
   on track.
 - **Qualifying**, if you want a grid order that was earned rather than drawn.
-- **Drag races** on any race or on the game's three drag strips: a Christmas tree start, a timeslip after
-  every run, and a knockout bracket over the whole field.
-- **Your own tracks.** Build a track in game with the track editor, save it on the server and race it like
-  any other race.
+- **Drag races** as a mode of any race, with a Christmas tree start and a knockout bracket.
+- **Your own tracks**, built in game and raced like any other race.
 - **Championships and class-drop tournaments** across several races in one session.
 - **AI opponents.** Up to 16, with difficulty presets, so a group of three still gets a full field.
 - **Vehicle rules.** Everyone in the same car, everyone in a random car, or free choice within a power
@@ -218,6 +216,10 @@ of starting something broken. While a race runs, **End & score** ends it and sco
 **Cancel race** throws it away and returns everyone to free roam. Setups can be saved under a name and
 loaded again next time.
 
+**Drag** as the Mode turns any race into a knockout bracket of heats, players and AI alike. Each heat
+starts on a Christmas tree and every run gets a timeslip. Hirochi Raceway, West Coast USA and Gridmap
+also have a drag strip each in the race list.
+
 ## Starting grids
 
 **251 races come with a grid already built and assigned**, on the 13 maps that ship with races. You do
@@ -235,61 +237,13 @@ Grids live in `Resources/Server/BeamComp/beamcomp.grids.json`. Keep that file wh
 own grids stay. Grids added in a later version then do not reach your server; the changelog says when
 new ones ship.
 
-## Drag races
-
-Any race runs as a drag race when you pick **Drag** as its Mode in the race panel. Hirochi Raceway, West
-Coast USA and Gridmap also each have a drag strip, listed in the race panel like any other race. The panel
-preselects Drag there, and a strip runs as a **Sprint** or **Circuit** too: the whole field starts together
-on the stage line, a sprint finishes at the 1/4 mile line, a circuit turns there and comes back over the
-stage line. A circuit or a reverse race on a strip needs **Force**, as on any track that is no loop or has
-no reverse route.
-
-Two cars stand side by side on the line and start on a Christmas tree: three ambers, then green 0.4
-seconds later. Leaving before green is a red light and loses the run. On a strip the first car across the
-1/4 mile wins, reaction time included. On any other race the run follows the route once, through every
-checkpoint, to the race's own finish. On a circuit that is one lap.
-
-With more drivers the race is a knockout bracket, players and AI alike, one heat after another. The
-winner of a heat goes through and the others are out; an odd field gives some drivers a free pass to the
-next round. **Seeding** in the race panel draws the first round at random, or gives everyone one timed pass
-alone first so the fastest meet as late as possible. Drivers waiting for their heat sit in their own car
-behind the start. The final placement follows the round each driver reached and scores in a championship.
-
-A heat ends 15 seconds after its first car finishes, or when its time runs out: 45 seconds on a strip,
-more on a long route. A car still out then ranks by how far it got. A run also ends where the car is when
-it stands still for 5 seconds, or when it gains no ground for 30 seconds. The last 10 of those 30 seconds
-count down on your screen, and the timeslip shows AFK for that run.
-
-After every run the timeslip shows the reaction time, the marks the run passes (60 ft, 330 ft, 1/8 mile,
-1000 ft, 1/4 mile, and the speed at 1/8 and 1/4) and, away from a strip, the finish time. It stays until
-you close it or your own next heat comes up. Its arrows page through your own last five runs, and
-**Timeslips** brings it back.
-
-Without a saved Drag layout the heats line up two cars side by side on the start line, on a strip one car
-per lane. To build your own, the grid editor has **Drag** beside Forward and Reverse. **Cars per heat**
-sets how many cars run in each heat.
-
 ## Your own tracks
 
-`/trackui` opens the track editor, for race admins, on the map you are on. A track is a row of gates. The
-first gate is the start. A sprint finishes at the last gate, a circuit back at the start.
+**New…** next to the race in the race panel opens the track editor on the map you are on. Place the gates
+with the mouse from the free camera, or from your car while you drive. **Save** puts the track into the
+race list for every player, and the AI race it too.
 
-With **Place with: Mouse** you fly the free camera over the map. A click places a gate or selects one,
-dragging moves it, and holding turns and widens it. Delete removes the selected gate, Ctrl+Z undoes, and
-Enter places a gate at the cross in the middle of the screen. With **Place with: Car** each gate goes where
-your car stands, on a button or on a key you set in the `/keys` window. Every gate can then be moved,
-raised, turned and widened in fine steps.
-
-**Save** stores the track on the server under its name. It then appears in the race panel's race list on
-that map and races like any other race, for every player, including those who never opened the editor.
-**Build grid…** opens the grid editor on it.
-
-The AI race your tracks too. They take the road network where it reaches and drive straight from gate to
-gate where it does not, or follow the line you drove while placing the gates from your car. The editor and
-the race panel say which before the start.
-
-Tracks live in `Resources/Server/BeamComp/beamcomp.tracks.json`. The download does not contain that file,
-so an update never touches your tracks.
+Tracks live in `Resources/Server/BeamComp/beamcomp.tracks.json`. An update never touches that file.
 
 ## When something looks wrong
 
