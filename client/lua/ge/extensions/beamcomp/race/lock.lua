@@ -3,9 +3,9 @@
 -- Lives at lua/ge/extensions/beamcomp/race/lock.lua inside the client mod zip. Target: client GE
 -- (LuaJIT 5.1). Near-stateless (a few transient flags, see below): the caller (init.lua) installs the
 -- lock when the race countdown starts and removes it when the race returns to lobby (ADR-0017), and
--- calls M.step once per frame for the selector bar and the pause menu's vehicle tab.
+-- calls M.step once per frame for the selector bar and the pause menu's vehicle tab and right rail.
 --
--- During countdown + racing the player must stay in their one race car. Four layers prevent leaving
+-- During countdown + racing the player must stay in their one race car. Five layers prevent leaving
 -- it or swapping it (ADR-0017):
 --   1. core_input_actionFilter -- BeamNG's own input-action blocker (the mechanism scenarios use).
 --      We block the switch / vehicle-selector / parts-selector / reload keys (no car swap or extra
@@ -28,6 +28,9 @@
 --      refuses Remove, Reset, Repair here, Remove all other vehicles and Switch to vehicle, and an open tab
 --      is asked to rebuild so they grey out (ADR-0017 amendment 2026-11-10). The same amendment adds
 --      toggleAITraffic to layer 1: the tab and the radial menu ask it before they hand a car to the AI.
+--   5. The pause menu's right rail repairs, recovers and flips the car through another entry that asks
+--      nothing. Its click entry is wrapped for the lock and refuses those four buttons, and a page built
+--      while the lock stands shows them greyed (ADR-0017 amendment 2026-12-19).
 --
 -- The lock has two modes (ADR-0021/0017 amendments, staging-allow-vehicle-swap):
 --   * swap-allowed -- installed for the staging wait so the player may still change car (replace the
@@ -259,6 +262,40 @@ local TAB_REBUILD_EVENT = "VehicleTabSpawnFinished"
 --   outcome   -- why the entry could not be guarded at the last attempt (nil = guarded), so M.step never logs
 --                the same failure twice
 local pause_tab = {wanted = false, announced = false, outcome = nil}
+
+-- The engine module behind the pause menu's right rail (ui/pause/actions.lua). Every page registers its rail
+-- buttons through registerButton(metadata, callback) when it is built, and every click reaches one public
+-- entry the Vue UI calls by name, executeAction(buttonId, payload) (PauseRail.vue). Four of those buttons
+-- repair or move the car, are enabled by the pause context alone ("multiplayer" under BeamMP) and ask no input
+-- filter (bug pause-rail-repair-recover-bypasses-lock). Read with rawget, like the tab's provider.
+local RAIL_MODULE = "ui_pause_actions"
+local RAIL_ENTRY = "executeAction"
+local RAIL_REGISTER = "registerButton"
+local RAIL_NOT_LOADED = RAIL_MODULE .. " is not loaded yet"
+
+-- Stash keys of the two originals, on the module table: a reloaded module is a fresh table without them.
+local ORIG_RAIL_ENTRY_KEY = "beamcomp_orig_" .. RAIL_ENTRY
+local ORIG_RAIL_REGISTER_KEY = "beamcomp_orig_" .. RAIL_REGISTER
+
+-- The rail buttons the lock refuses, by the metadata id the engine registers them under: the home page's
+-- Repair vehicle (features/homeRail.lua) and the vehicle page's Repair here, Recover to last road and Flip
+-- upright (providers/routeData/vehicle.lua). From staging on in every mode, like the tab's Repair and Reset
+-- (owner's decision 2026-12-19): staging has BeamComp's own repair. Every other rail button stays free.
+local RAIL_REFUSED_IDS = {
+    "home.repairHere",
+    "vehicleRepairHere",
+    "vehicleRecoverToRoad",
+    "vehicleFlipUpright",
+}
+
+-- What a greyed rail button says on hover. Button metadata the UI shows as a tooltip, not a message.
+local RAIL_LOCKED_REASON = "Locked during the race"
+
+-- The rail's bookkeeping, forgotten by a GE reload like pause_tab:
+--   wanted  -- the lock is installed, so the rail is to be guarded
+--   outcome -- why it could not be guarded at the last attempt (nil = guarded), so M.step never logs the same
+--              failure twice
+local pause_rail = {wanted = false, outcome = nil}
 
 -- Min seconds between "locked" toasts on a refused spawn/replace, so mashing the selector shows one
 -- toast, not a flood. os.clock() is monotonic CPU seconds -- precise enough to gate a toast.
@@ -996,6 +1033,184 @@ local function rebuild_open_tab(is_locked)
         .. ": asked an open tab to rebuild (" .. TAB_REBUILD_EVENT .. ")")
 end
 
+-- The rail module the game has loaded right now, or nil. Never loads it (see RAIL_MODULE).
+local function rail_module()
+    local rail = rawget(_G, RAIL_MODULE)
+    if type(rail) ~= "table" then
+        return nil
+    end
+    return rail
+end
+
+local function is_rail_guarded()
+    local rail = rail_module()
+    return rail ~= nil and rail[ORIG_RAIL_ENTRY_KEY] ~= nil
+end
+
+local function is_refused_rail_id(id)
+    for _, refused in ipairs(RAIL_REFUSED_IDS) do
+        if id == refused then
+            return true
+        end
+    end
+    return false
+end
+
+-- The metadata id a rail button was registered under, from the module's own registry. getAllButtonInfos hands
+-- back the RAW table of its button module (gridSelectorUtils/buttonModule.lua), so it is only read.
+local function registered_rail_id(rail, button_id)
+    local infos = rail.getAllButtonInfos()
+    local info = type(infos) == "table" and infos[button_id] or nil
+    local meta = type(info) == "table" and info.meta or nil
+    return type(meta) == "table" and meta.id or nil
+end
+
+-- The id of a clicked rail button, or nil. The registry decides; only when it cannot be read does the click's
+-- payload, which the UI fills with the same metadata id ({id = action.id}). With neither the click goes
+-- through, unlike the tab's fail-closed guard: most of the rail is Resume, the map, photo mode and Exit, which
+-- a blanket refusal would take away for the whole race, while the four refused buttons always carry their id.
+local function clicked_rail_id(rail, button_id, payload)
+    local ok, id = pcall(registered_rail_id, rail, button_id)
+    if ok and type(id) == "string" then
+        return id
+    end
+    if type(payload) == "table" and type(payload.id) == "string" then
+        return payload.id
+    end
+    return nil
+end
+
+-- One refused rail click: a log line every time (a click, never a frame), then the lock's notice, the same one
+-- the tab shows. The line first, so a throwing notice cannot swallow it.
+local function refuse_rail_action(id)
+    log("I", LOG_TAG, "refused a pause-menu rail action (" .. id .. ")")
+    show_vehicle_lock_notice()
+end
+
+-- The wrapper for executeAction. A refused click answers false, what the four callbacks answer themselves when
+-- they cannot act; the UI ignores the answer. Once the stash is gone (the lock was lifted) a kept copy is a
+-- plain pass-through.
+local function rail_guard_for(rail, original)
+    return function(button_id, payload, ...)
+        if rail[ORIG_RAIL_ENTRY_KEY] == nil then
+            return original(button_id, payload, ...)
+        end
+        local id = clicked_rail_id(rail, button_id, payload)
+        if not is_refused_rail_id(id) then
+            return original(button_id, payload, ...)
+        end
+        local ok, err = pcall(refuse_rail_action, id)
+        if not ok then
+            log("W", LOG_TAG, "refused a pause-menu rail action, but answering it failed: " .. tostring(err))
+        end
+        return false
+    end
+end
+
+-- A copy of a rail button's metadata, greyed with the lock's reason; the caller's table stays as it was.
+local function greyed_rail_button(metadata)
+    local greyed = {}
+    for key, value in pairs(metadata) do
+        greyed[key] = value
+    end
+    greyed.enabled = false
+    greyed.disabledReason = RAIL_LOCKED_REASON
+    return greyed
+end
+
+-- The wrapper for registerButton: a page built while the lock stands shows the four greyed, as the tab does.
+-- Every page looks the function up by name when it is built, so this reaches all of them. The click guard stays
+-- the property; this is what a fresh menu looks like. One line per greyed button (a page build, never a frame),
+-- which is also what shows the four ids still match the engine's. Every other button, and every button once the
+-- stash is gone, reaches the original untouched.
+local function rail_register_guard_for(rail, original)
+    return function(metadata, ...)
+        if rail[ORIG_RAIL_REGISTER_KEY] == nil or type(metadata) ~= "table"
+            or not is_refused_rail_id(metadata.id) then
+            return original(metadata, ...)
+        end
+        log("I", LOG_TAG, "pause-menu rail: greyed " .. metadata.id)
+        return original(greyed_rail_button(metadata), ...)
+    end
+end
+
+-- Wrap one rail function: the original stashed once under stash_key, the wrapper made from it (re)assigned on
+-- every call, so a second install never captures our own wrapper as the "original". Returns whether it is
+-- wrapped.
+local function wrap_rail_function(rail, name, stash_key, wrapper_for)
+    if rail[stash_key] == nil then
+        if type(rail[name]) ~= "function" then
+            return false
+        end
+        rail[stash_key] = rail[name]
+    end
+    rail[name] = wrapper_for(rail, rail[stash_key])
+    return true
+end
+
+-- Put one stashed rail function back. Returns whether there was one.
+local function unwrap_rail_function(rail, name, stash_key)
+    if rail[stash_key] == nil then
+        return false
+    end
+    rail[name] = rail[stash_key]
+    rail[stash_key] = nil
+    return true
+end
+
+-- Guard the rail on the loaded module. Returns (failure, has_registry, is_greyed): failure is nil when the click
+-- entry is guarded (now or already) and says why not otherwise; the two flags say what the install line
+-- reports, a missing registry or registerButton costs a nicety, not the guard.
+local function guard_pause_rail()
+    local rail = rail_module()
+    if rail == nil then
+        return RAIL_NOT_LOADED
+    end
+    if not wrap_rail_function(rail, RAIL_ENTRY, ORIG_RAIL_ENTRY_KEY, rail_guard_for) then
+        return RAIL_MODULE .. " has no " .. RAIL_ENTRY
+    end
+    local is_greyed = wrap_rail_function(rail, RAIL_REGISTER, ORIG_RAIL_REGISTER_KEY, rail_register_guard_for)
+    return nil, type(rail.getAllButtonInfos) == "function", is_greyed
+end
+
+-- Give both originals back. Returns whether anything was guarded.
+local function unguard_pause_rail()
+    local rail = rail_module()
+    if rail == nil then
+        return false
+    end
+    local entry_back = unwrap_rail_function(rail, RAIL_ENTRY, ORIG_RAIL_ENTRY_KEY)
+    local register_back = unwrap_rail_function(rail, RAIL_REGISTER, ORIG_RAIL_REGISTER_KEY)
+    return entry_back or register_back
+end
+
+-- One line per outcome of a guard, the same shape as report_pause_tab. A module that is not loaded yet is
+-- expected and is caught by M.step; a missing entry is the tripwire after a game update, and so is a guarded
+-- line at W, whose suffix names what is missing. `context` says which guard it was.
+local function report_pause_rail(context, failure, has_registry, is_greyed)
+    pause_rail.outcome = failure
+    if failure == RAIL_NOT_LOADED then
+        log("I", LOG_TAG, "pause-menu rail: " .. failure .. ", guarded as soon as the game loads it")
+        return
+    end
+    if failure then
+        log("W", LOG_TAG, "pause-menu rail NOT guarded: " .. failure
+            .. "; re-check the engine's ui/pause/actions.lua")
+        return
+    end
+    local source = has_registry and "ids from the rail's registry"
+        or "ids from the click payload only, " .. RAIL_MODULE .. " has no getAllButtonInfos"
+    local greying = is_greyed and "greyed on build"
+        or "NOT greyed, " .. RAIL_MODULE .. " has no " .. RAIL_REGISTER
+    local summary = string.format("pause-menu rail: guarded %s (refuses %s; %s; %s)", context,
+        table.concat(RAIL_REFUSED_IDS, ", "), source, greying)
+    if has_registry and is_greyed then
+        log("I", LOG_TAG, summary)
+    else
+        log("W", LOG_TAG, summary .. "; re-check the engine's ui/pause/actions.lua")
+    end
+end
+
 -- Whether a mergeConfig payload changes more than tuning and paint. A whitelist on purpose: partsTree and
 -- parts are the obvious keys, but a mainPartName or model would be another car altogether, and an unknown
 -- key refused costs a notice where one let through costs the race its forced car. Anything that is not a
@@ -1185,12 +1400,12 @@ local function parts_lock_reason_for(is_forced, allow_replace)
     return nil
 end
 
--- Arm the lock: block the input actions, guard the spawn/replace functions, the selector's own car buttons
--- and the pause tab's entry, and hide the selector's management bar. Idempotent. With opts.allow_replace the
--- swap-allowed staging mode is installed (replace + the car selector stay open, extra spawn + everything else
--- blocked); with no opts (or false) the full fixed-car lock. Calling it again without allow_replace upgrades
--- a swap-allowed lock to full (ADR-0021/0017 amendments). The car buttons, the bar, the pause tab and the AI
--- modes are the same in both modes.
+-- Arm the lock: block the input actions, guard the spawn/replace functions, the selector's own car buttons,
+-- the pause tab's entry and the pause rail's, and hide the selector's management bar. Idempotent. With
+-- opts.allow_replace the swap-allowed staging mode is installed (replace + the car selector stay open, extra
+-- spawn + everything else blocked); with no opts (or false) the full fixed-car lock. Calling it again without
+-- allow_replace upgrades a swap-allowed lock to full (ADR-0021/0017 amendments). The car buttons, the bar, the
+-- pause tab, the pause rail and the AI modes are the same in both modes.
 --
 -- A race that forces the car (M.car_is_forced, ADR-0064) overrides allow_replace for the replace only:
 -- the replace is refused from staging on, while the selector keys stay open -- the parts-selector key is
@@ -1209,6 +1424,8 @@ function M.install(opts)
     report_selector_bar(hide_selector_bar(), "for the lock")
     pause_tab.wanted = true
     report_pause_tab("for the lock", guard_pause_tab())
+    pause_rail.wanted = true
+    report_pause_rail("for the lock", guard_pause_rail())
     parts_lock_reason = reason
     if reason then
         local wrapped, missing = guard_partmgmt()
@@ -1248,9 +1465,10 @@ function M.set_recover_blocked(blocked)
 end
 
 -- Lift the lock: unblock the input actions and restore the spawn/replace functions, the car buttons, the
--- selector's bar, the pause tab's entry and the parts guard. Idempotent, so it is safe to call on lobby, on a
--- fresh race start, and on extension unload. Clears the hold group too -- without that, a race ending while a
--- driver is held would leave the recover keys dead in the finished free-roam window and the lobby.
+-- selector's bar, the pause tab's entry, the pause rail's and the parts guard. Idempotent, so it is safe to
+-- call on lobby, on a fresh race start, and on extension unload. Clears the hold group too -- without that, a
+-- race ending while a driver is held would leave the recover keys dead in the finished free-roam window and
+-- the lobby.
 function M.remove()
     set_action_filter(false)
     set_hold_filter(false)
@@ -1265,6 +1483,11 @@ function M.remove()
     pause_tab.outcome = nil
     if unguard_pause_tab() then
         log("I", LOG_TAG, "pause-menu vehicle tab: given back")
+    end
+    pause_rail.wanted = false
+    pause_rail.outcome = nil
+    if unguard_pause_rail() then
+        log("I", LOG_TAG, "pause-menu rail: given back")
     end
     if unguard_partmgmt() > 0 then
         log("I", LOG_TAG, "parts lock lifted")
@@ -1316,11 +1539,25 @@ local function step_pause_tab()
     end
 end
 
--- Once per frame from init.lua's onUpdate, in every phase: the selector's bar and the pause tab, four boolean
--- reads when there is no lock and nothing to tell.
+-- The pause rail's half of M.step: while the lock stands, guard a module the game loaded, or reloaded, after the
+-- install. Nothing to redraw: the rail has no refresh event, every navigation builds a page anew, and the click
+-- guard covers a page built before the install.
+local function step_pause_rail()
+    if not pause_rail.wanted or is_rail_guarded() then
+        return
+    end
+    local failure, has_registry, is_greyed = guard_pause_rail()
+    if failure == nil or failure ~= pause_rail.outcome then
+        report_pause_rail("(the module was loaded after the install)", failure, has_registry, is_greyed)
+    end
+end
+
+-- Once per frame from init.lua's onUpdate, in every phase: the selector's bar, the pause tab and the pause rail,
+-- five boolean reads when there is no lock and nothing to tell.
 function M.step()
     step_selector_bar()
     step_pause_tab()
+    step_pause_rail()
 end
 
 -- Whether BeamNG's binding table can be read at all right now. core_input_bindings.bindings starts life
