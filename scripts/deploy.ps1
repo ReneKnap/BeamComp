@@ -12,10 +12,17 @@
   LICENSE rides along in both halves, and README.md and COMMANDS.md in the server
   half, so a download carries its own terms, setup instructions and command list.
 
-  Runtime data the plugin writes into the server folder (named grids, saved
-  presets, custom tracks, the per-run records log) is copied out before the folder is wiped and
-  put back afterwards, so a redeploy never resets it to the empty repo seed. The
-  operator's hand-written car lists (beamcomp.carlists.ini) are kept the same way.
+  The files the plugin and the operator write into the server folder (named
+  grids, saved presets, custom tracks, the per-run records log, the car lists
+  and the settings file) are copied to <Target>\BeamComp-Backup\<timestamp>\
+  before the folder is wiped and put back afterwards, so a redeploy never resets
+  them to the repo seeds. The put-back also runs when the wipe or the copy fails
+  part way. A successful deploy deletes the backup; after a failed one it stays,
+  and its path is printed.
+
+  Before anything on the target changes, the server folder is renamed and
+  renamed back. Windows refuses that while another program holds the folder or
+  a file in it, and the deploy then stops with nothing deleted.
 
   A leftover beamcomp.records.json from the retired aggregate format (ADR-0050)
   is archived to <Target>\BeamComp-Archive\ -- deliberately a sibling of
@@ -77,6 +84,62 @@ function New-ModZip([string]$SourceDir, [string]$ZipPath) {
     }
 }
 
+# Remove-Item -Recurse deletes a folder's content first and fails only on the folder itself when another
+# program holds it (a shell whose current folder it is, an Explorer window, an editor with a file open). By
+# then the runtime data is gone from the folder. Windows refuses a rename for the same handles (measured: a
+# process's current folder, and a file inside open in any share mode), and a rename changes nothing, so the
+# folder is renamed and renamed back before anything on the target is touched.
+function Assert-FolderNotHeld([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $name      = Split-Path -Leaf $Path
+    $probeName = "$name.deploy-check-" + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+    $probe     = Join-Path (Split-Path -Parent $Path) $probeName
+    try {
+        Rename-Item -LiteralPath $Path -NewName $probeName
+    }
+    catch {
+        throw ("Deploy stopped before anything was changed: another program holds $Path or a file in it. " +
+               "Close the shell, Explorer window or editor that has it open, then deploy again. " +
+               "(Windows says: $($_.Exception.Message))")
+    }
+    # Back under its name within milliseconds, unless something grabbed the renamed folder in between (a
+    # virus scanner, the search indexer). Retry for a few seconds before giving up.
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            Rename-Item -LiteralPath $probe -NewName $name
+            return
+        }
+        catch {
+            if ($attempt -ge 20) {
+                throw ("Deploy stopped with nothing deleted, but the server folder could not be renamed back after " +
+                       "the lock check. Rename $probe to $name by hand. ($($_.Exception.Message))")
+            }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
+
+# Put every backed-up runtime file back into the server folder. It runs from a finally, so it never throws:
+# a throw there would replace the error that brought the deploy there. Returns $false when a file could not
+# be put back.
+function Restore-RuntimeFiles([string]$BackupDir, [string]$ServerDir, $Files) {
+    $allBack = $true
+    foreach ($name in $Files.Keys) {
+        $saved = Join-Path $BackupDir $name
+        if (-not (Test-Path -LiteralPath $saved)) { continue }
+        try {
+            New-Dir $ServerDir
+            Copy-Item -LiteralPath $saved -Destination (Join-Path $ServerDir $name) -Force
+            Write-Host "  preserved existing $name ($($Files[$name]))"
+        }
+        catch {
+            $allBack = $false
+            Write-Host "  could not put back $name : $($_.Exception.Message)" -ForegroundColor Red
+        }
+    }
+    return $allBack
+}
+
 # Repo root is the parent of this script's folder.
 $repoRoot  = Split-Path -Parent $PSScriptRoot
 $clientDir = Join-Path $repoRoot 'client'
@@ -95,11 +158,54 @@ foreach ($p in @($clientDir, $serverDir, $envelope, $license, $readme, $commands
     if (-not (Test-Path -LiteralPath $p)) { throw "Missing repo path: $p" }
 }
 
+# The files the plugin and the operator write into the server folder. None of them is source: each is copied
+# out before the wipe and put back after it, so a redeploy never resets it to the repo seed. Both halves are
+# guarded by Test-Path, so a fresh target simply gets the seed (or no file), and a seed removed from the repo
+# never endangers a live server's file.
+#
+#   grids     named grids + per-race defaults the in-game editor writes. The repo ships a full set, which
+#             therefore only ever reaches a fresh install.
+#   runs      the append-only per-run records log (ADR-0050), and the ONLY copy of every best time and track
+#             record there is: the aggregate is derived from it in RAM and never written back.
+#   presets   named race-setup presets the panel writes (ADR-0037 amendment).
+#   tracks    the custom tracks admins build in the track editor (ADR-0069). No seed; the plugin creates it.
+#   carlists  the operator's hand-written car lists (ADR-0066). The plugin never writes it, but the repo ships
+#             a comments-only template that would otherwise land over the operator's lists.
+#   config    the operator's settings: admins, password, and what the panel writes back (ADR-0062). The repo
+#             ships the commented template, which only a target without its own file receives.
+#
+# NOTE: the repo deliberately carries NO seed for beamcomp.runs.jsonl (ADR-0053). It used to ship an empty,
+# tracked one, and since the server copy takes the whole server\ tree, EVERY deploy created the statistics
+# file on the target, no matter what the plugin code did. Statistics are off by default, and "off" has to
+# mean the file does not appear at all. Do not restore the seed: the plugin creates the log on demand via
+# runlog.resolve_path once enableStatistics is turned on.
+$runtimeFiles = [ordered]@{
+    'beamcomp.grids.json'   = 'editor-authored grids kept'
+    'beamcomp.runs.jsonl'   = 'per-run records history kept'
+    'beamcomp.presets.json' = 'saved race-setup presets kept'
+    'beamcomp.tracks.json'  = 'custom tracks kept'
+    'beamcomp.carlists.ini' = 'hand-written car lists kept'
+    'beamcomp.config.ini'   = 'admins, password and settings kept'
+}
+
 # Target Resources/ paths.
 $resourcesDir = Join-Path $Target 'Resources'
 $serverOut    = Join-Path $resourcesDir 'Server\BeamComp'
 $clientOutDir = Join-Path $resourcesDir 'Client'
 $clientZip    = Join-Path $clientOutDir 'BeamComp.zip'
+
+# The backup sits beside Resources\, like BeamComp-Archive\, where the wipe never reaches and the operator
+# can find it. A folder an earlier failed deploy left behind is never written into: it may hold the only copy
+# of that server's data.
+$backupRoot   = Join-Path $Target 'BeamComp-Backup'
+$backupStamp  = Get-Date -Format 'yyyyMMdd-HHmmss'
+$backupDir    = Join-Path $backupRoot $backupStamp
+$suffix       = 2
+while (Test-Path -LiteralPath $backupDir) {
+    $backupDir = Join-Path $backupRoot "$backupStamp-$suffix"
+    $suffix++
+}
+$restoreFailed = $false
 
 # Staging (own a temp dir unless the caller supplied one).
 $ownStaging = $false
@@ -110,6 +216,9 @@ if ([string]::IsNullOrWhiteSpace($StagingDir)) {
 $stageClient = Join-Path $StagingDir 'client'
 
 try {
+    # First, so a held folder stops the deploy before the client zip or anything else on the target changes.
+    Assert-FolderNotHeld $serverOut
+
     # -Clean must NOT delete $serverOut here. The server folder is wiped further down anyway, but there
     # the wipe happens *after* the runtime data has been copied out; deleting it up front destroyed the
     # data the preserve step was about to save -- and the per-run records log (ADR-0050) is now the only
@@ -135,39 +244,6 @@ try {
     New-ModZip -SourceDir $stageClient -ZipPath $clientZip
 
     # --- Deploy the server plugin ---
-    # beamcomp.grids.json is runtime data the in-game editor writes (named grids + per-race defaults),
-    # not source. Preserve an existing one across the deploy (which otherwise wipes the folder and
-    # restores the empty repo seed), so authored grids survive a redeploy. Copy the file out byte-for-byte
-    # before the wipe and back after, rather than letting the repo seed overwrite it.
-    $gridsTarget = Join-Path $serverOut 'beamcomp.grids.json'
-    $gridsBackup = $null
-    if (Test-Path -LiteralPath $gridsTarget) {
-        $gridsBackup = Join-Path ([System.IO.Path]::GetTempPath()) ("beamcomp_grids_" + [Guid]::NewGuid().ToString('N') + ".json")
-        Copy-Item -LiteralPath $gridsTarget -Destination $gridsBackup -Force
-    }
-
-    # beamcomp.runs.jsonl is the same class of runtime data: the append-only per-run records log the
-    # plugin writes at each race end (ADR-0050), and the ONLY copy of every best time and track record
-    # there is -- the aggregate is derived from it in RAM and never written back. Preserve it identically,
-    # or a redeploy wipes the whole history.
-    #
-    # NOTE: the repo deliberately carries NO seed file for this any more (ADR-0053). It used to ship an
-    # empty, tracked server\beamcomp.runs.jsonl, and since the server copy below takes the whole server\
-    # tree, EVERY deploy created the statistics file on the target -- no matter what the plugin code did.
-    # Statistics are off by default now, and "off" has to mean the file does not appear at all, so the
-    # seed was deleted. Do not restore it: the plugin creates the log on demand via runlog.resolve_path
-    # once enableStatistics is turned on.
-    #
-    # The preserve logic below needs no change for that and must not get one -- both halves are guarded by
-    # Test-Path, so a live server's real history is still copied out before the wipe and restored after,
-    # while a fresh target simply gets no file. That guard is what protects months of accumulated runs.
-    $runsTarget = Join-Path $serverOut 'beamcomp.runs.jsonl'
-    $runsBackup = $null
-    if (Test-Path -LiteralPath $runsTarget) {
-        $runsBackup = Join-Path ([System.IO.Path]::GetTempPath()) ("beamcomp_runs_" + [Guid]::NewGuid().ToString('N') + ".jsonl")
-        Copy-Item -LiteralPath $runsTarget -Destination $runsBackup -Force
-    }
-
     # beamcomp.records.json is the retired aggregate format (ADR-0050 supersedes ADR-0027 section 1/2).
     # Nothing reads or writes it any more, so it must not be restored -- but it holds months of best
     # times, so archive it instead of letting the wipe take it. The archive goes OUTSIDE the deploy
@@ -183,75 +259,34 @@ try {
         Write-Host "  archived legacy beamcomp.records.json -> $archived"
     }
 
-    # beamcomp.presets.json is the same class of runtime data (named race-setup presets the panel writes,
-    # ADR-0037 amendment). Preserve it identically, or a redeploy resets every saved preset to the empty
-    # repo seed.
-    $presetsTarget = Join-Path $serverOut 'beamcomp.presets.json'
-    $presetsBackup = $null
-    if (Test-Path -LiteralPath $presetsTarget) {
-        $presetsBackup = Join-Path ([System.IO.Path]::GetTempPath()) ("beamcomp_presets_" + [Guid]::NewGuid().ToString('N') + ".json")
-        Copy-Item -LiteralPath $presetsTarget -Destination $presetsBackup -Force
+    foreach ($name in $runtimeFiles.Keys) {
+        $live = Join-Path $serverOut $name
+        if (Test-Path -LiteralPath $live) {
+            New-Dir $backupDir
+            Copy-Item -LiteralPath $live -Destination (Join-Path $backupDir $name) -Force
+        }
     }
 
-    # beamcomp.tracks.json is the same class of runtime data: the custom tracks admins built in the track editor
-    # (ADR-0069). Preserve it identically. The repo ships no seed for it, so a fresh target simply gets none and
-    # the plugin creates the file on the first save.
-    $tracksTarget = Join-Path $serverOut 'beamcomp.tracks.json'
-    $tracksBackup = $null
-    if (Test-Path -LiteralPath $tracksTarget) {
-        $tracksBackup = Join-Path ([System.IO.Path]::GetTempPath()) ("beamcomp_tracks_" + [Guid]::NewGuid().ToString('N') + ".json")
-        Copy-Item -LiteralPath $tracksTarget -Destination $tracksBackup -Force
+    try {
+        if (Test-Path -LiteralPath $serverOut) { Remove-Item -LiteralPath $serverOut -Recurse -Force }
+        New-Dir $serverOut
+        Copy-Item -Path (Join-Path $serverDir '*') -Destination $serverOut -Recurse -Force
+        Copy-Item -LiteralPath $envelope -Destination (Join-Path $serverOut 'envelope.lua') -Force
+
+        # The operator is the one who has to read both: the terms, and how to set the thing up.
+        Copy-Item -LiteralPath $license -Destination (Join-Path $serverOut 'LICENSE') -Force
+        Copy-Item -LiteralPath $readme -Destination (Join-Path $serverOut 'README.md') -Force
+        Copy-Item -LiteralPath $commands -Destination (Join-Path $serverOut 'COMMANDS.md') -Force
     }
-
-    # beamcomp.carlists.ini is the operator's own car lists (ADR-0066), written by hand on the server. Unlike
-    # the three files above the plugin never writes it, but the repo ships a comments-only template of it, and
-    # the server copy below would put that template over the operator's lists on every deploy. Preserve an
-    # existing one identically; a fresh target gets the template.
-    $carListsTarget = Join-Path $serverOut 'beamcomp.carlists.ini'
-    $carListsBackup = $null
-    if (Test-Path -LiteralPath $carListsTarget) {
-        $carListsBackup = Join-Path ([System.IO.Path]::GetTempPath()) ("beamcomp_carlists_" + [Guid]::NewGuid().ToString('N') + ".ini")
-        Copy-Item -LiteralPath $carListsTarget -Destination $carListsBackup -Force
+    finally {
+        # Also after a failed wipe or copy, so the data never stays behind in the backup alone.
+        $restoreFailed = -not (Restore-RuntimeFiles $backupDir $serverOut $runtimeFiles)
     }
+    if ($restoreFailed) { throw "Not every runtime file could be put back into $serverOut." }
 
-    if (Test-Path -LiteralPath $serverOut) { Remove-Item -LiteralPath $serverOut -Recurse -Force }
-    New-Dir $serverOut
-    Copy-Item -Path (Join-Path $serverDir '*') -Destination $serverOut -Recurse -Force
-    Copy-Item -LiteralPath $envelope -Destination (Join-Path $serverOut 'envelope.lua') -Force
-
-    # The operator is the one who has to read both: the terms, and how to set the thing up.
-    Copy-Item -LiteralPath $license -Destination (Join-Path $serverOut 'LICENSE') -Force
-    Copy-Item -LiteralPath $readme -Destination (Join-Path $serverOut 'README.md') -Force
-    Copy-Item -LiteralPath $commands -Destination (Join-Path $serverOut 'COMMANDS.md') -Force
-
-    if ($null -ne $gridsBackup) {
-        Copy-Item -LiteralPath $gridsBackup -Destination $gridsTarget -Force
-        Remove-Item -LiteralPath $gridsBackup -Force
-        Write-Host "  preserved existing beamcomp.grids.json (editor-authored grids kept)"
-    }
-
-    if ($null -ne $runsBackup) {
-        Copy-Item -LiteralPath $runsBackup -Destination $runsTarget -Force
-        Remove-Item -LiteralPath $runsBackup -Force
-        Write-Host "  preserved existing beamcomp.runs.jsonl (per-run records history kept)"
-    }
-
-    if ($null -ne $presetsBackup) {
-        Copy-Item -LiteralPath $presetsBackup -Destination $presetsTarget -Force
-        Remove-Item -LiteralPath $presetsBackup -Force
-        Write-Host "  preserved existing beamcomp.presets.json (saved race-setup presets kept)"
-    }
-
-    if ($null -ne $tracksBackup) {
-        Copy-Item -LiteralPath $tracksBackup -Destination $tracksTarget -Force
-        Remove-Item -LiteralPath $tracksBackup -Force
-        Write-Host "  preserved existing beamcomp.tracks.json (custom tracks kept)"
-    }
-
-    if ($null -ne $carListsBackup) {
-        Copy-Item -LiteralPath $carListsBackup -Destination $carListsTarget -Force
-        Remove-Item -LiteralPath $carListsBackup -Force
-        Write-Host "  preserved existing beamcomp.carlists.ini (hand-written car lists kept)"
+    if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
+    if ((Test-Path -LiteralPath $backupRoot) -and -not (Get-ChildItem -LiteralPath $backupRoot -Force)) {
+        Remove-Item -LiteralPath $backupRoot -Force
     }
 
     Write-Host "BeamComp deployed to: $resourcesDir"
@@ -259,6 +294,16 @@ try {
     Write-Host "  server     -> $serverOut"
 }
 finally {
+    if (Test-Path -LiteralPath $backupDir) {
+        if ($restoreFailed) {
+            Write-Host ("Deploy failed. The files that could not be put back are in $backupDir. Copy them into " +
+                        "$serverOut before the next deploy, which keeps only what it finds there.") -ForegroundColor Red
+        }
+        else {
+            Write-Host ("Deploy failed. The runtime files are in $serverOut, and a copy of them stays in " +
+                        "$backupDir") -ForegroundColor Yellow
+        }
+    }
     if ($ownStaging -and (Test-Path -LiteralPath $StagingDir)) {
         Remove-Item -LiteralPath $StagingDir -Recurse -Force
     }
