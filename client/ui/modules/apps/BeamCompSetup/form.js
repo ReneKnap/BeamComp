@@ -52,7 +52,7 @@ export function freshForm() {
         f1Start: false, jumpPenalty: '',
         recover: true, recoverSecs: '', repair: true, repairSecs: '',
         aiEnabled: false, aiCount: 4, aiPreset: 'hard', aiCar: '', aiRoute: '', aiAdvanced: false,
-        aiAggr: '', aiSkill: '', aiRubber: '', aiAvoid: true,
+        aiAggr: '', aiSkill: '', aiRubber: '',
         // Named AI roster (ADR-0047): [{name, car, carLabel, color}]. Live: ticking AI fields it and the AI-car
         // settings re-roll its cars. Restored with the session form and saved in a preset verbatim, never re-rolled
         // and never spawned by the restore itself.
@@ -71,10 +71,14 @@ export function freshForm() {
     };
 }
 
-// The two driving switches of the Advanced block, and what each is while the form does not hold it (ADR-0036
-// amendment 2026-12-06). The form stores only a deviation, like trackRoute: an untouched panel, and a session blob or
-// preset from before the switches, read as the default and send nothing.
-export const AI_SWITCH_DEFAULTS = { aiRacing: true, aiOffroad: false };
+// The three driving switches of the Advanced block, and what each is while the form does not hold it (ADR-0036
+// amendments 2026-12-06 and 2026-12-20). The form stores only a deviation, like trackRoute: an untouched panel, and a
+// session blob or preset from before a switch, read as its default.
+//
+// Avoid cars is aiAvoidCars because the form's old aiAvoid cannot be trusted: it defaulted to false until 2026-06-26,
+// so a stored false means "untouched" in an old blob and "unticked" in a newer one. Nothing reads aiAvoid any more; a
+// stored one rides along unread like any other unknown key, and every old blob gets Avoid cars on.
+export const AI_SWITCH_DEFAULTS = { aiRacing: true, aiOffroad: false, aiAvoidCars: true };
 
 // Whether one of those switches is on in `form`. Anything but a boolean is the default.
 export function isAiSwitchOn(form, field) {
@@ -238,10 +242,10 @@ function aiOverrides(form) {
     if (num(form.aiRubber) !== undefined) {
         params.rubber = num(form.aiRubber);
     }
-    if (form.aiAvoid) {
-        params.avoid = true;
-    }
-    // Only a switch that left its default is sent: the owner's resolver reads an absent one as that default.
+    // Avoid cars is always sent, true included: that keeps the default request what it always was, and an absent
+    // value would be the preset's, which is on in every preset (bug setup-avoid-cars-box-cannot-turn-off).
+    params.avoid = isAiSwitchOn(form, 'aiAvoidCars');
+    // Racing mode and Off-road style are sent only off their default: the owner's resolver reads an absent one as it.
     if (!isAiSwitchOn(form, 'aiRacing')) {
         params.racing = false;
     }

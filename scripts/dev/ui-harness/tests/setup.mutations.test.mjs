@@ -11,11 +11,11 @@ import assert from 'node:assert/strict';
 import { createVfs } from '../lib/vfs.mjs';
 import { installDom } from '../lib/dom.mjs';
 import { assertParity } from './setup.scenarios.mjs';
-import { assertBuildersMatch, assertTipsMatch } from './setup.logic.mjs';
+import { assertBuildersMatch, assertHelpersMatch, assertTipsMatch } from './setup.logic.mjs';
 import { assertEveryFieldGuarded, assertStylesheetVerbatim, assertTipKeysBothWays } from './setup.checks.mjs';
 import {
-    assertCopyRules, assertStagedGridSeesSwitches, assertSwitchesRideTheRequest, assertSwitchRows,
-    assertUntouchedSendsNothing,
+    assertAvoidCarsRidesTheRequest, assertCopyRules, assertOldAvoidIgnored, assertStagedGridSeesSwitches,
+    assertStoredDeviationRestores, assertSwitchesRideTheRequest, assertSwitchRows, assertUntouchedSendsNothing,
 } from './setup.airacing.mjs';
 
 await installDom();
@@ -44,8 +44,8 @@ const AI_SWITCH_MUTATIONS = [
     {
         what: 'Racing mode opens unticked for a form that never heard of it',
         file: `${SETUP}/form.js`,
-        find: 'export const AI_SWITCH_DEFAULTS = { aiRacing: true, aiOffroad: false };',
-        replace: 'export const AI_SWITCH_DEFAULTS = { aiRacing: false, aiOffroad: false };',
+        find: 'export const AI_SWITCH_DEFAULTS = { aiRacing: true, aiOffroad: false, aiAvoidCars: true };',
+        replace: 'export const AI_SWITCH_DEFAULTS = { aiRacing: false, aiOffroad: false, aiAvoidCars: true };',
         check: assertSwitchRows,
     },
     {
@@ -92,8 +92,70 @@ const AI_SWITCH_MUTATIONS = [
     },
 ];
 
+// Avoid cars as it works since bug setup-avoid-cars-box-cannot-turn-off (ADR-0036 amendment 2026-12-20): unticked it
+// sends avoid: false, and the form's old aiAvoid is neither kept in a fresh form nor read.
+const AVOID_CARS_MUTATIONS = [
+    {
+        what: 'Avoid cars unticked sends nothing about avoidance again (the bug)',
+        file: `${SETUP}/form.js`,
+        find: "    params.avoid = isAiSwitchOn(form, 'aiAvoidCars');",
+        replace: "    if (isAiSwitchOn(form, 'aiAvoidCars')) {\n        params.avoid = true;\n    }",
+        check: assertAvoidCarsRidesTheRequest,
+    },
+    {
+        what: 'the old aiAvoid is read again',
+        file: `${SETUP}/form.js`,
+        find: "    params.avoid = isAiSwitchOn(form, 'aiAvoidCars');",
+        replace: "    params.avoid = isAiSwitchOn(form, 'aiAvoidCars') && form.aiAvoid !== false;",
+        check: assertOldAvoidIgnored,
+    },
+    {
+        what: 'the old aiAvoid read again slips past the builder parity',
+        file: `${SETUP}/form.js`,
+        find: "    params.avoid = isAiSwitchOn(form, 'aiAvoidCars');",
+        replace: "    params.avoid = isAiSwitchOn(form, 'aiAvoidCars') && form.aiAvoid !== false;",
+        check: assertBuildersMatch,
+    },
+    {
+        what: 'Avoid cars opens unticked for a form that never heard of it',
+        file: `${SETUP}/form.js`,
+        find: 'export const AI_SWITCH_DEFAULTS = { aiRacing: true, aiOffroad: false, aiAvoidCars: true };',
+        replace: 'export const AI_SWITCH_DEFAULTS = { aiRacing: true, aiOffroad: false, aiAvoidCars: false };',
+        check: assertSwitchRows,
+    },
+    {
+        what: 'the fresh form carries the old aiAvoid again',
+        file: `${SETUP}/form.js`,
+        find: "        aiAggr: '', aiSkill: '', aiRubber: '',\n",
+        replace: "        aiAggr: '', aiSkill: '', aiRubber: '', aiAvoid: true,\n",
+        check: assertHelpersMatch,
+    },
+    {
+        what: 'unticking Avoid cars never reaches the form',
+        file: `${SETUP}/AiAdvanced.vue`,
+        find: "@change=\"event => panel.setAiSwitch('aiAvoidCars', event.target.checked)\"",
+        replace: "@change=\"event => panel.setAiSwitch('aiAvoidCars', true)\"",
+        check: assertAvoidCarsRidesTheRequest,
+    },
+    {
+        what: 'Avoid cars moved after the build is not seen by the staged-grid note',
+        file: `${SETUP}/AiAdvanced.vue`,
+        find: "@change=\"event => panel.setAiSwitch('aiAvoidCars', event.target.checked)\"",
+        replace: "@change=\"event => panel.setAiSwitch('aiAvoidCars', true)\"",
+        check: assertStagedGridSeesSwitches,
+    },
+    {
+        what: 'the Avoid cars box shows the old field',
+        file: `${SETUP}/AiAdvanced.vue`,
+        find: ":checked=\"panel.aiSwitch('aiAvoidCars')\"",
+        replace: ":checked=\"form.aiAvoid !== false\"",
+        check: assertStoredDeviationRestores,
+    },
+];
+
 const MUTATIONS = [
     ...AI_SWITCH_MUTATIONS,
+    ...AVOID_CARS_MUTATIONS,
     {
         what: 'the race request builds its keys in another order',
         file: `${SETUP}/form.js`,

@@ -12,7 +12,7 @@ import RaceHud from './RaceHud.vue';
 
 // The UI half of the build proof, the same string as BUILD_MARKER in GE's init.lua. Only the Vue HUD writes it,
 // so the mount line also proves the Angular HUD is not the one running.
-const UI_BUILD = '0.11.0-aicontrol-r1/2026-12-20';
+const UI_BUILD = '0.11.0-aicontrol-avoidcars-r1/2026-12-20';
 
 useAppBoundary({ build: UI_BUILD, report });
 </script>

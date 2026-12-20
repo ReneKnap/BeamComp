@@ -1,8 +1,8 @@
 // Scenarios of the setup panel, written once and run against both the Angular original and the Vue port. Each returns
 // a transcript: at every checkpoint the visible text, every visible element with the state a player sees (classes,
 // input values and placeholders, checked and disabled), and the GE payloads sent since the previous checkpoint. The
-// parity test compares the two transcripts line by line; nothing is normalised but the two differences by design
-// named below.
+// parity test compares the two transcripts line by line; nothing is normalised but the differences by design named
+// below.
 //
 // The two DOMs are found the same way on both sides: by the text a player reads (a row's label, a button's caption,
 // an option's name), never by an index into one side's markup.
@@ -23,6 +23,45 @@ const APP = 'BeamCompSetup';
 // setup.airacing.test.mjs holds both on the port, and setup.parity.test.mjs tests this filter.
 export const ADDED_ROWS = ['Racing mode', 'Off-road style'];
 export const CHANGED_TIP_ROWS = ['Skill'];
+
+// The Avoid cars box changed after the port too (bug setup-avoid-cars-box-cannot-turn-off, ADR-0036 amendment
+// 2026-12-20). The original's box was the form field aiAvoid, sent as "avoid: true or nothing", so unticked it fell
+// back to the preset's avoidance, which is on in every preset: it could not switch avoidance off. The port's box is
+// the deviation-only aiAvoidCars (form.js AI_SWITCH_DEFAULTS) and sends avoid: false unticked; the form has no aiAvoid
+// and reads none. Each retired key maps to the value the port's behaviour stands for: a form without aiAvoidCars, an
+// old stored aiAvoid: false included, is the original's with the box ticked.
+//   * The row itself stays compared: ticked, on both sides, in every scenario. No scenario unticks it, because there
+//     the two differ by design; setup.airacing.test.mjs holds the unticked box on the port.
+//   * The original's fresh form carries aiAvoid: true, so every stored form it hands GE (the session blob, a preset)
+//     holds that key where the port's does not. Those calls are compared without it, on both sides alike
+//     (withoutRetiredKeys); every other byte of them still is.
+//   * setup.logic.mjs reads the same table for the request builders and the fresh form.
+export const RETIRED_FORM_KEYS = { aiAvoid: true };
+
+// The GE calls whose argument carries a stored form.
+const FORM_CARRIERS = ['store_setup_form', 'save_preset'];
+
+function escapeRegExp(text) {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// One retired key with its boolean value: `"key":true` in a session blob, `\\"key\\":true` in a preset, whose form
+// is a JSON string inside the JSON save_preset carries, Lua-quoted on top (BeamCompShared/ge.js luaQuote).
+function retiredEntry(key) {
+    const quote = String.raw`(?:\\\\)?"`;
+    return `${quote}${escapeRegExp(key)}${quote}:(?:true|false)`;
+}
+
+// A recorded GE call with the retired keys taken out of the stored form it carries; any other call as it is. A key
+// followed by another loses its own comma, the last one of its object the comma in front of it.
+export function withoutRetiredKeys(line) {
+    if (!FORM_CARRIERS.some(fn => line.startsWith(`beamcomp_init.${fn}('`))) {
+        return line;
+    }
+    return Object.keys(RETIRED_FORM_KEYS).reduce((text, key) => text
+        .replace(new RegExp(`${retiredEntry(key)},`, 'g'), '')
+        .replace(new RegExp(`,${retiredEntry(key)}`, 'g'), ''), line);
+}
 
 // The label of the row an element is or sits in: the text of the row's own span, '' outside a row.
 function rowLabelOf(element) {
@@ -282,7 +321,7 @@ function recorder(driver) {
     return {
         log,
         checkpoint(label, extra = {}) {
-            const calls = splitHeartbeats(world.lua.slice(luaSeen));
+            const calls = splitHeartbeats(world.lua.slice(luaSeen).map(withoutRetiredKeys));
             log.push({ label, texts: comparedTexts(driver), dom: snapshot(driver), ...calls, ...extra });
             luaSeen = world.lua.length;
         },
