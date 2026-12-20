@@ -7,8 +7,8 @@ import { installDom } from '../lib/dom.mjs';
 import { createWorld } from '../lib/world.mjs';
 import { mountVueApp } from '../lib/vue.mjs';
 import {
-    ADDED_ROWS, assertParity, CHANGED_TIP_ROWS, comparedTexts, GRIDS, POOL_NAMES, runScenario, SCENARIOS, SETUP_DATA,
-    snapshot, STORED_FORM,
+    ADDED_ROWS, assertParity, CHANGED_TIP_ROWS, comparedTexts, GRIDS, POOL_NAMES, RETIRED_FORM_KEYS, runScenario,
+    SCENARIOS, SETUP_DATA, snapshot, STORED_FORM, withoutRetiredKeys,
 } from './setup.scenarios.mjs';
 
 await installDom();
@@ -66,4 +66,27 @@ test('the hover walk passes over the added rows and names the Skill row in place
     assert.ok(tips.some(entry => entry.includes('Let them steer around other cars')), 'and so is Avoid cars');
     assert.ok(!tips.some(entry => entry.includes('rough ground') || entry.includes('own races')),
         'the added rows are not part of the walk');
+});
+
+// A GE call as BeamCompShared/ge.js callInit writes it (luaQuote: backslashes doubled, quotes escaped).
+function geCall(fn, argument) {
+    return `beamcomp_init.${fn}('${argument.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}')`;
+}
+
+test('the stored-form calls are compared without the retired aiAvoid, and nothing else is', () => {
+    assert.deepEqual(RETIRED_FORM_KEYS, { aiAvoid: true });
+    // The original's form holds aiAvoid where the port's does not; aiAvoidCars is a key of its own.
+    const race = "it's \\ quoted";
+    const original = { race, aiRubber: '', aiAvoid: true, aiRoster: [{ name: 'Ada' }], aiAvoidCars: false };
+    const port = { race, aiRubber: '', aiRoster: [{ name: 'Ada' }], aiAvoidCars: false };
+    const blob = form => geCall('store_setup_form', JSON.stringify(form));
+    const preset = form => geCall('save_preset', JSON.stringify({ name: 'Friday', form: JSON.stringify(form) }));
+    assert.equal(withoutRetiredKeys(blob(original)), blob(port), 'the session blob');
+    assert.equal(withoutRetiredKeys(preset(original)), preset(port), 'a preset, a JSON string inside the JSON');
+    assert.equal(withoutRetiredKeys(blob(port)), blob(port), 'the port\'s own call is left as it is');
+    // An old blob's aiAvoid rides at the end of the port's form, after the keys of the fresh form.
+    assert.equal(withoutRetiredKeys(blob({ race: 'r1', olderKey: 'x', aiAvoid: false })),
+        blob({ race: 'r1', olderKey: 'x' }), 'the last key of its object');
+    const request = geCall('start_race_from_ui', JSON.stringify({ race: 'r1', aiAvoid: true }));
+    assert.equal(withoutRetiredKeys(request), request, 'a call that carries no stored form is left as it is');
 });

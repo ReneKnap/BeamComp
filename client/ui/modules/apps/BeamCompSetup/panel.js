@@ -443,7 +443,7 @@ export function createPanel(root) {
         return tipText(key, panel);
     }
 
-    // ----- Racing mode and Off-road style (ADR-0036 amendment 2026-12-06) --------------------------------------------
+    // ----- Avoid cars, Racing mode and Off-road style (ADR-0036 amendments 2026-12-06 and 2026-12-20) ---------------
 
     function aiSwitch(field) {
         return isAiSwitchOn(panel.form, field);

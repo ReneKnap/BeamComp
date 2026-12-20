@@ -14,9 +14,9 @@
         <label v-bc-tip="() => panel.tip('aiAggr')" class="bc-row"><span>Aggression</span><NumberField v-model="form.aiAggr" min="0" max="1" step="0.05" :placeholder="panel.aiParamHint('aggr')" /></label>
         <label v-bc-tip="() => panel.tip('aiSkill')" class="bc-row"><span>Skill</span><NumberField v-model="form.aiSkill" min="0" max="1" step="0.05" :placeholder="panel.aiParamHint('skill')" /></label>
         <label v-bc-tip="() => panel.tip('aiRubber')" class="bc-row"><span>Rubberband</span><NumberField v-model="form.aiRubber" min="0" max="1" step="0.05" :placeholder="panel.aiParamHint('rubber')" /></label>
-        <label v-bc-tip="() => panel.tip('aiAvoid')" class="bc-row bc-check"><input v-model="form.aiAvoid" type="checkbox"><span>Avoid cars</span></label>
-        <!-- These two are bound by hand: the form holds each only while it differs from its default
+        <!-- The three switches are bound by hand: the form holds each only while it differs from its default
              (panel.setAiSwitch), and a v-model would write the default into it. -->
+        <label v-bc-tip="() => panel.tip('aiAvoid')" class="bc-row bc-check"><input type="checkbox" :checked="panel.aiSwitch('aiAvoidCars')" @change="event => panel.setAiSwitch('aiAvoidCars', event.target.checked)"><span>Avoid cars</span></label>
         <label v-bc-tip="() => panel.tip('aiRacing')" class="bc-row bc-check"><input type="checkbox" :checked="panel.aiSwitch('aiRacing')" @change="event => panel.setAiSwitch('aiRacing', event.target.checked)"><span>Racing mode</span></label>
         <label v-bc-tip="() => panel.tip('aiOffroad')" class="bc-row bc-check"><input type="checkbox" :checked="panel.aiSwitch('aiOffroad')" @change="event => panel.setAiSwitch('aiOffroad', event.target.checked)"><span>Off-road style</span></label>
     </div>

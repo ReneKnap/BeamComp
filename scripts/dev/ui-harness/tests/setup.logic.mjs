@@ -13,6 +13,7 @@ import { createWorld } from '../lib/world.mjs';
 import { loadUiModule } from '../lib/vue.mjs';
 import { angularOriginal } from '../lib/angular.mjs';
 import { readGameFile } from '../lib/game.mjs';
+import { RETIRED_FORM_KEYS } from './setup.scenarios.mjs';
 
 const APP = '/ui/modules/apps/BeamCompSetup';
 const LINK_FUNCTIONS = ['buildFormat', 'classSpecOf', 'classRowOf', 'buildTourClasses'];
@@ -136,11 +137,30 @@ const FORM_PATCHES = [
     { tourMode: 'classdrop', tourClasses: undefined },
 ];
 
+// What differs by design: the form field the port no longer has or reads, aiAvoid (RETIRED_FORM_KEYS in
+// setup.scenarios.mjs says why). Each builder vector is handed to the original with every retired key at the value the
+// port's behaviour stands for, and to the port as it is, a vector's aiAvoid: false included; the port's fresh form is
+// the original's without the key. What the port sends with its own Avoid cars box unticked has no original to compare
+// with; setup.airacing.mjs holds it.
+
+// The original's form as the port reads it.
+function asThePortReadsIt(form) {
+    return Object.assign({}, form, RETIRED_FORM_KEYS);
+}
+
+// The original's fresh form without the retired keys: the port's fresh form, field for field.
+function originalFreshForm(original) {
+    const form = original.freshForm();
+    Object.keys(RETIRED_FORM_KEYS).forEach(key => delete form[key]);
+    return form;
+}
+
 function assertSameBytes(port, name, build) {
     const original = originalLogic();
     FORM_PATCHES.forEach((patch, index) => {
         const form = Object.assign(original.freshForm(), patch);
-        assert.equal(JSON.stringify(build(port, form)), JSON.stringify(build(original, form)), `${name}, form #${index}`);
+        assert.equal(JSON.stringify(build(port, form)), JSON.stringify(build(original, asThePortReadsIt(form))),
+            `${name}, form #${index}`);
     });
 }
 
@@ -166,7 +186,7 @@ export async function assertBuildersMatch({ vfs } = {}) {
 export async function assertHelpersMatch({ vfs } = {}) {
     const port = await portedLogic(vfs);
     const original = originalLogic();
-    assert.equal(JSON.stringify(port.freshForm()), JSON.stringify(original.freshForm()));
+    assert.equal(JSON.stringify(port.freshForm()), JSON.stringify(originalFreshForm(original)));
     assert.deepEqual(port.PRESET_EXCLUDE_KEYS, original.PRESET_EXCLUDE_KEYS);
     assert.equal(JSON.stringify(port.cleanRoster(ROSTER)), JSON.stringify(original.cleanRoster(ROSTER)));
     assert.deepEqual(port.cleanRoster(undefined), original.cleanRoster(undefined));
@@ -323,10 +343,12 @@ export async function assertAngularHelpersMatch({ vfs } = {}) {
     const storedForms = [
         { race: 'r1', laps: null, aiRoster: ROSTER, extra: 'kept', $$hashKey: 'object:3' },
         { tourClasses: [{ kind: 'cap', maxhp: 200, $$hashKey: 'object:4' }], tourBase: { mode: 'off' } },
+        // A blob from before bug setup-avoid-cars-box-cannot-turn-off: its aiAvoid rides along like any unknown key.
+        { race: 'r1', aiAvoid: false, aiAdvanced: true },
         null, 'text', 3, [], ['a'],
     ];
     for (const stored of storedForms) {
-        const expected = angular.extend(original.freshForm(), stored);
+        const expected = angular.extend(originalFreshForm(original), stored);
         const actual = port.formOver(stored);
         assert.deepEqual(Object.keys(actual), Object.keys(expected), `formOver ${JSON.stringify(stored)}`);
         assert.equal(JSON.stringify(actual), JSON.stringify(expected), `formOver ${JSON.stringify(stored)}`);
