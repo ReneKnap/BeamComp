@@ -288,7 +288,7 @@ const MUTATIONS = [
     {
         what: 'the UI build drifts from BUILD_MARKER',
         file: `${APP}/app.vue`,
-        find: "const UI_BUILD = '0.11.0-pauserail-r1/2026-12-19';",
+        find: "const UI_BUILD = '0.11.0-aicontrol-r1/2026-12-20';",
         replace: "const UI_BUILD = '0.10.0-vuebase-r1/2026-11-20';",
         check: assertMountLine,
     },
