@@ -61,12 +61,14 @@ are deliberately **not** vendored into this repository; point the tooling at an 
 
 ### What a deploy keeps, and what it overwrites
 
-The server folder is wiped and recopied on every run, but the plugin's own runtime data is carried
-across first:
+The server folder is wiped and recopied on every run, but the files the plugin and the operator write
+into it are carried across first:
 
-- **Preserved:** `beamcomp.grids.json`, `beamcomp.presets.json`, `beamcomp.runs.jsonl`,
-  `beamcomp.carlists.ini`. Each preserve step is guarded, so deploying to a fresh target is fine. The car
-  list file ships as a template with comments only; a target that has its own keeps it.
+- **Preserved:** `beamcomp.grids.json`, `beamcomp.presets.json`, `beamcomp.tracks.json`,
+  `beamcomp.runs.jsonl`, `beamcomp.carlists.ini`, `beamcomp.config.ini`. Each preserve step is guarded, so
+  deploying to a fresh target is fine. The car list file and the settings file ship as templates; a
+  target that has its own keeps it, so admins, the password and the settings the panel writes survive a
+  deploy.
   **`server/beamcomp.grids.json` is authored content, not an empty seed.** It holds 251 races on 13
   maps with a grid and a default assignment, and it ships. Because the deploy preserves an existing target file, a server
   that already has grids keeps its own and therefore never receives newly shipped ones; only a fresh
@@ -74,10 +76,22 @@ across first:
   Grids are edited in-game, so updating the shipped set means copying the live file back into the
   repo: `<server>\Resources\Server\BeamComp\beamcomp.grids.json` -> `server/`. Nothing does that
   automatically, on purpose, because it would let a test server's experiments walk into a release.
-- **Overwritten:** everything else, **including `beamcomp.config.ini`**. That file is tracked in git, so
-  a password set on the server is gone after the next deploy, and one committed to the repo travels with
-  the release. Set it on the server *after* deploying, or accept that it ships.
+- **Overwritten:** everything else. `server/beamcomp.config.ini` is the template every fresh install and
+  every release gets, so a password committed into it ships. Set the password on the server.
 - `-Clean` additionally removes the client zip before rebuilding it.
+
+### When a deploy fails
+
+Before anything on the target changes, the deploy renames the server folder and renames it back. Windows
+refuses that while another program holds the folder or a file in it, for example a shell whose current
+folder it is or a program with a file in it open. The deploy then stops with nothing deleted and names
+the folder. Close what holds it and deploy again.
+
+The preserved files are copied to `<Target>\BeamComp-Backup\<yyyyMMdd-HHmmss>\`, next to `Resources\`,
+before the wipe. They are put back after the copy, and also when the wipe or the copy fails part way. A
+successful deploy deletes the backup. After a failed one the backup stays and the deploy prints its path.
+If the deploy reports a file it could not put back, copy that file from the backup into
+`Resources\Server\BeamComp\` before you deploy again: the next deploy keeps only what it finds there.
 
 ### The license rides along
 
