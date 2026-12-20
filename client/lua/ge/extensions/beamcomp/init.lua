@@ -280,7 +280,7 @@ local DASH_REFRESH_SETTLE = 0.75
 -- beammp-client-mod-cache-stale). Bump when shipping a client-visible fix that needs an in-game re-test.
 -- A release build carries its version; a test build between releases appends what it adds
 -- (0.11.0-<item>-r1), so the log names the build being tested.
-local BUILD_MARKER = "0.11.0-pauserail-r1/2026-12-19"
+local BUILD_MARKER = "0.11.0-aicontrol-r1/2026-12-20"
 
 -- Speed (m/s) at or below which a car counts as STOPPED. One number, deliberately shared by the only two
 -- questions in this mod that ask it, so the two can never drift apart (user decision 2026-09-03, "dann ist
@@ -9301,6 +9301,24 @@ function M.onExtensionLoaded()
     lock.race_has_caps = function()
         return M.state.race_caps ~= nil
     end
+    -- And the car the AI mode guard belongs on (ADR-0017 amendment 2026-12-20): the race car, never one of the
+    -- host's AI cars, which race/ai.lua drives through the very entries the guard refuses. Read live, like the two
+    -- above, every frame the lock stands.
+    lock.ai_guard_car = function()
+        local race_car_id = M.state.race and M.state.race_car_id
+        if race_car_id == nil then
+            return nil
+        end
+        for _, car in ipairs(M.state.ai_cars or {}) do
+            if tonumber(car.veh_id) == tonumber(race_car_id) then
+                return nil, "the race car " .. tostring(race_car_id) .. " is the AI car '"
+                    .. tostring(car.label) .. "'"
+            end
+        end
+        return race_car_id
+    end
+    -- No race runs at load, so a guard a GE Lua reload left on the seated car goes back now.
+    lock.release_ai_guard(M.state.current_vehicle_id)
     -- Listen to BeamMP's two nametag switches (the "Player Nametags" key and hideNicknames), so the AI tags
     -- the host draws itself go on and off with every other tag (ADR-0062 amendment 2026-10-08). Given back
     -- in onExtensionUnloaded; a second install unwraps an earlier one instead of stacking on it. Guarded
@@ -9578,8 +9596,10 @@ local function rearm_own_car_on_reload(vehicle_id)
         M.state.freeze_hold_armed = false
     end
     -- Every phase: the recover/repair override died with the old VE, and this flag surviving the reload is
-    -- what kept push_assist_arm from re-installing it (-> the recover keys fell back to vanilla).
+    -- what kept push_assist_arm from re-installing it (-> the recover keys fell back to vanilla). The AI mode
+    -- guard died with it too; the lock re-sends its arm now rather than within its once-a-second repeat.
     M.state.assist_armed = false
+    lock.rearm_ai_guard()
     -- No cause claim: a vehicle-config reapply is the usual trigger, but the widened phase list also
     -- catches the quali re-grid's repair-reset, so the line reports the phase and what was done.
     log("I", RACE_LOG_TAG, "own race car reset/reloaded in " .. tostring(phase)
@@ -11096,6 +11116,20 @@ function disarm_freeze_hold_ve()
     end)
 end
 
+-- The AI mode guard's reports from the race car's VE (ADR-0017 amendment 2026-12-20), called there by name and
+-- handed to race/lock.lua, which arms the guard and owns its log lines and notices.
+function M.on_ai_lock_armed(vehicle_id, wrapped, missing)
+    lock.ai_guard_armed(vehicle_id, wrapped, missing)
+end
+
+function M.on_ai_mode_refused(vehicle_id, mode)
+    lock.ai_mode_refused(vehicle_id, mode)
+end
+
+function M.on_ai_mode_switched_off(vehicle_id, mode, now_mode)
+    lock.ai_mode_switched_off(vehicle_id, mode, now_mode)
+end
+
 -- Perform a recover/repair once its countdown completes (ADR-0017). GE owns the action: "repair"
 -- fixes the car in place (queued recovery.recoverInPlace), "recover" teleports + repairs to the last
 -- passed checkpoint (grid pose before the first). Reseed the detector so the teleport jump is not
@@ -12238,6 +12272,7 @@ local function restage_swapped_car(dt_real)
     vehicles.set_vehicle_frozen(own, true)
     M.state.assist_armed = false
     M.state.freeze_hold_armed = false
+    lock.rearm_ai_guard()
     -- The new car's jbeam is loaded now (the restage waited for it), so its licenseplate init has
     -- already run -- apply the player's captured plate here, where it sticks instead of being
     -- regenerated. Only a forced/fresh spawn set restage_plate; a staging swap leaves it nil and keeps
