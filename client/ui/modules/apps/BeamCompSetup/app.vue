@@ -12,7 +12,7 @@ import SetupPanel from './SetupPanel.vue';
 
 // The UI half of the build proof, the same string as BUILD_MARKER in GE's init.lua. Only the Vue panel writes it, so
 // the mount line also proves the Angular panel is not the one running.
-const UI_BUILD = '0.11.0-pauserail-r1/2026-12-19';
+const UI_BUILD = '0.11.0-avoidcars-r1/2026-12-20';
 
 useAppBoundary({ build: UI_BUILD, report: setupReport });
 </script>
