@@ -2600,7 +2600,9 @@ function driving.compare(params, answer)
 end
 
 -- (public) The driving parameters as the log line names them:
--- "racing on, skill 0.75 (edge 0.38 m, line 2.60, avoid 0.16), offroad off".
+-- "racing on, skill 0.75 (edge 0.38 m, line 2.60, avoid 0.16), offroad off, avoid cars on".
+-- The "avoid" inside the skill bracket is awarenessForceCoef; the Avoid cars switch is the last part, read the way
+-- trailing_calls reads it (nil sends no call, and the drive call has just set the engine's 'off').
 function M.driving_text(params)
     local line = M.skill_parameters(params.skill)
     local skill = "no skill"
@@ -2608,8 +2610,8 @@ function M.driving_text(params)
         skill = string.format("skill %.2f (edge %.2f m, line %.2f, avoid %.2f)", line.skill, line.edgeDist,
             line.turnForceCoef, line.awarenessForceCoef)
     end
-    return string.format("racing %s, %s, offroad %s", params.racing ~= false and "on" or "off", skill,
-        params.offroad == true and "on" or "off")
+    return string.format("racing %s, %s, offroad %s, avoid cars %s", params.racing ~= false and "on" or "off",
+        skill, params.offroad == true and "on" or "off", params.avoidCars and "on" or "off")
 end
 
 -- (public) The race's one line about what the AI were armed with, as (level, text). `answer` is what the
