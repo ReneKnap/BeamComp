@@ -3,10 +3,11 @@
 -- Lives at lua/ge/extensions/beamcomp/race/lock.lua inside the client mod zip. Target: client GE
 -- (LuaJIT 5.1). Near-stateless (a few transient flags, see below): the caller (init.lua) installs the
 -- lock when the race countdown starts and removes it when the race returns to lobby (ADR-0017), and
--- calls M.step once per frame for the selector bar and the pause menu's vehicle tab and right rail.
+-- calls M.step once per frame for the selector bar, the pause menu's vehicle tab and right rail, and the race
+-- car's AI mode guard.
 --
--- During countdown + racing the player must stay in their one race car. Five layers prevent leaving
--- it or swapping it (ADR-0017):
+-- During countdown + racing the player must stay in their one race car. Six layers prevent leaving
+-- it, swapping it or handing it to the AI (ADR-0017):
 --   1. core_input_actionFilter -- BeamNG's own input-action blocker (the mechanism scenarios use).
 --      We block the switch / vehicle-selector / parts-selector / reload keys (no car swap or extra
 --      spawn) and the teleport/reset family (no alternative recover/repair route). recover_vehicle /
@@ -31,6 +32,12 @@
 --   5. The pause menu's right rail repairs, recovers and flips the car through another entry that asks
 --      nothing. Its click entry is wrapped for the lock and refuses those four buttons, and a page built
 --      while the lock stands shows them greyed (ADR-0017 amendment 2026-12-19).
+--   6. The game's AI Control HUD app, a radial menu built before the install and the console set the car's AI
+--      mode with a string queued straight into its vehicle Lua, which neither the filter nor a GE guard sees.
+--      The own race car's VE extension refuses every AI mode but 'disabled' while armed and switches off a mode
+--      that already runs; this module arms it on the car M.ai_guard_car names, re-sends the arm once a second
+--      so a car whose vehicle Lua a respawn rebuilt is guarded again, and gives it back on remove (ADR-0017
+--      amendment 2026-12-20). Never on BeamComp's own AI cars, which race/ai.lua drives through those entries.
 --
 -- The lock has two modes (ADR-0021/0017 amendments, staging-allow-vehicle-swap):
 --   * swap-allowed -- installed for the staging wait so the player may still change car (replace the
@@ -81,6 +88,13 @@ end
 -- and only tuning is left to measure and revert (init.lua M.caps). This default answers false.
 function M.race_has_caps()
     return false
+end
+
+-- The vehicle id of the own race car the AI mode guard belongs on (layer 6), or nil, plus why when that is worth a
+-- warning. Installed by init.lua beside the two above: the race car while a race runs, never one of the host's AI
+-- cars. This default answers nil, so a seam nobody installed guards no car at all rather than a wrong one.
+function M.ai_guard_car()
+    return nil
 end
 
 -- Shared input filter id. BeamNG convention (scenarios.lua, career.lua, ...): every subsystem toggles
@@ -296,6 +310,31 @@ local RAIL_LOCKED_REASON = "Locked during the race"
 --   outcome -- why it could not be guarded at the last attempt (nil = guarded), so M.step never logs the same
 --              failure twice
 local pause_rail = {wanted = false, outcome = nil}
+
+-- The AI mode guard's commands for the own race car's vehicle Lua (layer 6). The arm loads the VE extension
+-- first: vehicle extensions are not auto-loaded, and a respawn rebuilds the VM without it.
+local AI_GUARD_ARM = "if not beamcomp_init then extensions.load('beamcomp_init') end "
+    .. "if beamcomp_init and beamcomp_init.on_ai_lock_arm then beamcomp_init.on_ai_lock_arm() end"
+local AI_GUARD_DISARM = "if beamcomp_init and beamcomp_init.on_ai_lock_disarm then "
+    .. "beamcomp_init.on_ai_lock_disarm() end"
+
+-- Seconds between two arms of the same car. A respawn (parts, tuning, a staging swap) rebuilds the car's vehicle
+-- Lua without the guard, and init.lua's re-arm (M.rearm_ai_guard) only knows the respawns it is told of; a repeat
+-- costs one queued command and stacks nothing in the VE.
+local AI_GUARD_REASSERT = 1.0
+
+-- What the player reads when the guard refuses a mode or switches a running one off.
+local AI_GUARD_REFUSED_NOTICE = "AI driving is locked during the race"
+local AI_GUARD_SWITCHED_NOTICE = "AI driving switched off for the race"
+
+-- The guard's bookkeeping, forgotten by a GE reload like pause_rail (the teardown runs M.remove first, which gives
+-- the car back):
+--   wanted     -- the lock is installed, so the own race car is to be guarded
+--   car        -- the vehicle id the arm was last sent to, nil while no car is guarded
+--   sent_at    -- os.clock of that send, for the repeat
+--   idle_why   -- why the seam named no car, so that warning is logged once
+--   noticed_at -- os.clock of the guard's last notice, its own throttle
+local ai_guard = {wanted = false, car = nil, sent_at = 0, idle_why = nil, noticed_at = 0}
 
 -- Min seconds between "locked" toasts on a refused spawn/replace, so mashing the selector shows one
 -- toast, not a flood. os.clock() is monotonic CPU seconds -- precise enough to gate a toast.
@@ -1211,6 +1250,107 @@ local function report_pause_rail(context, failure, has_registry, is_greyed)
     end
 end
 
+-- A vehicle, or nil when it is gone. pcall-guarded: an id from an older state may name nothing.
+local function vehicle_by_id(vehicle_id)
+    if not be or vehicle_id == nil then
+        return nil
+    end
+    local ok, veh = pcall(function() return be:getObjectByID(vehicle_id) end)
+    return ok and veh or nil
+end
+
+-- A car as the AI guard's log lines name it: '<model>' (<id>), or (<id>) for a car that is gone.
+local function ai_guard_car_label(vehicle_id)
+    local veh = vehicle_by_id(tonumber(vehicle_id))
+    local model = veh and veh.JBeam
+    return (model and "'" .. tostring(model) .. "' " or "") .. "(" .. tostring(vehicle_id) .. ")"
+end
+
+-- Queue one command on a car's vehicle Lua. False when the car is gone (its guard went with it) or the queue throws.
+local function queue_on_car(vehicle_id, command)
+    local veh = vehicle_by_id(vehicle_id)
+    if not veh then
+        return false
+    end
+    local ok, err = pcall(function() veh:queueLuaCommand(command) end)
+    if not ok then
+        log("W", LOG_TAG, "AI mode lock: could not reach the vehicle Lua of " .. ai_guard_car_label(vehicle_id)
+            .. ": " .. tostring(err))
+    end
+    return ok
+end
+
+-- Disarm the guard on the car it was sent to and forget that car.
+local function give_back_ai_guard()
+    local vehicle_id = ai_guard.car
+    if vehicle_id == nil then
+        return
+    end
+    ai_guard.car = nil
+    if queue_on_car(vehicle_id, AI_GUARD_DISARM) then
+        log("I", LOG_TAG, "AI mode lock: given back on " .. ai_guard_car_label(vehicle_id))
+    end
+end
+
+-- The car the seam names, and why it names none; a throwing seam names none.
+local function ask_ai_guard_car()
+    local ok, vehicle_id, why = pcall(M.ai_guard_car)
+    if not ok then
+        return nil, "the race car could not be read: " .. tostring(vehicle_id)
+    end
+    return vehicle_id, why
+end
+
+-- The guard's half of M.step: give the car back once the lock is gone or another car races, arm the race car, and
+-- send the arm again every AI_GUARD_REASSERT seconds. Here and not in install, because the arm needs the car, and a
+-- car whose vehicle Lua a respawn rebuilt has to be armed again anyway. The VE answers each arm that changed
+-- something (M.ai_guard_armed), so "arming on" without "armed on" after it means the VE never took it.
+local function step_ai_guard()
+    local vehicle_id, why = nil, nil
+    if ai_guard.wanted then
+        vehicle_id, why = ask_ai_guard_car()
+    end
+    if why ~= ai_guard.idle_why then
+        ai_guard.idle_why = why
+        if why then
+            log("W", LOG_TAG, "AI mode lock: no car guarded, " .. tostring(why))
+        end
+    end
+    if ai_guard.car ~= nil and ai_guard.car ~= vehicle_id then
+        give_back_ai_guard()
+    end
+    if vehicle_id == nil then
+        return
+    end
+    local now = os.clock()
+    local is_new = ai_guard.car ~= vehicle_id
+    if not is_new and now - ai_guard.sent_at < AI_GUARD_REASSERT then
+        return
+    end
+    if not queue_on_car(vehicle_id, AI_GUARD_ARM) then
+        return
+    end
+    if is_new then
+        log("I", LOG_TAG, "AI mode lock: arming on " .. ai_guard_car_label(vehicle_id))
+    end
+    ai_guard.car = vehicle_id
+    ai_guard.sent_at = now
+end
+
+-- One notice per throttle window on the guard's own clock, through the notify seam. pcall-guarded: the VE's report
+-- is already logged, and a throwing notice must not turn it into an error.
+local function notify_ai_guard(msg, kind)
+    local now = os.clock()
+    if now - ai_guard.noticed_at < SPAWN_BLOCK_TOAST_THROTTLE then
+        return
+    end
+    ai_guard.noticed_at = now
+    local ok, err = pcall(M.notify, msg, kind)
+    if not ok then
+        log("W", LOG_TAG, "AI mode lock: the notice failed: " .. tostring(err))
+    end
+end
+
 -- Whether a mergeConfig payload changes more than tuning and paint. A whitelist on purpose: partsTree and
 -- parts are the obvious keys, but a mainPartName or model would be another car altogether, and an unknown
 -- key refused costs a notice where one let through costs the race its forced car. Anything that is not a
@@ -1401,7 +1541,8 @@ local function parts_lock_reason_for(is_forced, allow_replace)
 end
 
 -- Arm the lock: block the input actions, guard the spawn/replace functions, the selector's own car buttons,
--- the pause tab's entry and the pause rail's, and hide the selector's management bar. Idempotent. With
+-- the pause tab's entry and the pause rail's, hide the selector's management bar, and want the race car's AI
+-- mode guarded (armed from M.step). Idempotent. With
 -- opts.allow_replace the swap-allowed staging mode is installed (replace + the car selector stay open, extra
 -- spawn + everything else blocked); with no opts (or false) the full fixed-car lock. Calling it again without
 -- allow_replace upgrades a swap-allowed lock to full (ADR-0021/0017 amendments). The car buttons, the bar, the
@@ -1426,6 +1567,7 @@ function M.install(opts)
     report_pause_tab("for the lock", guard_pause_tab())
     pause_rail.wanted = true
     report_pause_rail("for the lock", guard_pause_rail())
+    ai_guard.wanted = true
     parts_lock_reason = reason
     if reason then
         local wrapped, missing = guard_partmgmt()
@@ -1465,7 +1607,8 @@ function M.set_recover_blocked(blocked)
 end
 
 -- Lift the lock: unblock the input actions and restore the spawn/replace functions, the car buttons, the
--- selector's bar, the pause tab's entry, the pause rail's and the parts guard. Idempotent, so it is safe to
+-- selector's bar, the pause tab's entry, the pause rail's and the parts guard, and give the race car's AI mode
+-- back at once (a GE reload runs this from the teardown and has no next frame). Idempotent, so it is safe to
 -- call on lobby, on a fresh race start, and on extension unload. Clears the hold group too -- without that, a
 -- race ending while a driver is held would leave the recover keys dead in the finished free-roam window and
 -- the lobby.
@@ -1489,6 +1632,9 @@ function M.remove()
     if unguard_pause_rail() then
         log("I", LOG_TAG, "pause-menu rail: given back")
     end
+    ai_guard.wanted = false
+    ai_guard.idle_why = nil
+    give_back_ai_guard()
     if unguard_partmgmt() > 0 then
         log("I", LOG_TAG, "parts lock lifted")
     end
@@ -1552,12 +1698,65 @@ local function step_pause_rail()
     end
 end
 
--- Once per frame from init.lua's onUpdate, in every phase: the selector's bar, the pause tab and the pause rail,
--- five boolean reads when there is no lock and nothing to tell.
+-- Once per frame from init.lua's onUpdate, in every phase: the selector's bar, the pause tab, the pause rail and
+-- the AI mode guard, a few boolean reads when there is no lock and nothing to tell.
 function M.step()
     step_selector_bar()
     step_pause_tab()
     step_pause_rail()
+    step_ai_guard()
+end
+
+-- The race car's vehicle Lua was rebuilt (a parts or tuning respawn, a staging swap adopted): send the next arm
+-- now instead of within AI_GUARD_REASSERT. Called by init.lua where it re-arms the assists.
+function M.rearm_ai_guard()
+    ai_guard.sent_at = -math.huge
+end
+
+-- The load-time half of remove: at extension load this module guards nothing, but the car may still carry a guard
+-- from before a GE Lua reload whose teardown never reached M.remove (onExtensionUnloaded runs without a pcall). The
+-- disarm is a no-op on a car without one. The same rule as the hold group's release at load.
+function M.release_ai_guard(vehicle_id)
+    if vehicle_id ~= nil then
+        queue_on_car(vehicle_id, AI_GUARD_DISARM)
+    end
+end
+
+-- The VE's answer to an arm that changed something (lua/vehicle/extensions/beamcomp/init.lua on_ai_lock_arm),
+-- relayed by init.lua: the entries it wrapped and the ones this game's ai module lacks, as comma-separated names.
+-- The tripwire after a game update: a W names a route that can still hand the race car to the AI.
+function M.ai_guard_armed(vehicle_id, wrapped, missing)
+    local where = ai_guard_car_label(vehicle_id)
+    local has_wrapped = type(wrapped) == "string" and wrapped ~= ""
+    if type(missing) ~= "string" or missing == "" then
+        log("I", LOG_TAG, "AI mode lock: armed on " .. where .. " (" .. tostring(wrapped) .. " wrapped)")
+        return
+    end
+    local state = has_wrapped and "armed on " .. where .. " (" .. wrapped .. " wrapped), "
+        or "NOT armed on " .. where .. ", "
+    log("W", LOG_TAG, "AI mode lock: " .. state .. missing .. " missing; that route can hand the race car to"
+        .. " the AI, re-check the game's lua/vehicle/ai.lua")
+end
+
+-- The VE refused an AI mode on the race car (the AI Control app, a radial menu built before the lock, the
+-- console): a line every time (a pick, never a frame), then the guard's notice.
+function M.ai_mode_refused(vehicle_id, mode)
+    log("I", LOG_TAG, "refused AI mode '" .. tostring(mode) .. "' on the race car "
+        .. ai_guard_car_label(vehicle_id))
+    notify_ai_guard(AI_GUARD_REFUSED_NOTICE, "warning")
+end
+
+-- The VE found an AI mode running when the guard armed and switched it off; `now_mode` is what the car runs
+-- after that, so a switch-off that did not take is a W and tells the player nothing.
+function M.ai_mode_switched_off(vehicle_id, mode, now_mode)
+    local where = ai_guard_car_label(vehicle_id)
+    if now_mode ~= "disabled" then
+        log("W", LOG_TAG, "AI mode '" .. tostring(mode) .. "' could NOT be switched off at the lock on " .. where
+            .. " (the car runs '" .. tostring(now_mode) .. "')")
+        return
+    end
+    log("I", LOG_TAG, "AI mode '" .. tostring(mode) .. "' switched off at the lock on " .. where)
+    notify_ai_guard(AI_GUARD_SWITCHED_NOTICE, "info")
 end
 
 -- Whether BeamNG's binding table can be read at all right now. core_input_bindings.bindings starts life

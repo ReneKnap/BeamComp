@@ -28,6 +28,12 @@
 -- spawned from, never the car after a parts or tuning change, so this is the only reading the limit can
 -- trust. The pwr start order sorts by the same reading (ADR-0033 amendment 2026-11-11); GE routes each answer
 -- to its consumer by the token.
+--
+-- And it guards the own race car's AI mode (ADR-0017 amendment 2026-12-20). The game's AI Control app, a radial
+-- menu built before the lock and the console set a car's AI mode by queueing ai.setState / ai.setMode straight
+-- into this VM, past every GE-side guard. While GE has the guard armed (from staging on, on the own race car
+-- only, never on one of BeamComp's AI cars), both refuse every mode but 'disabled' and report it to GE, which
+-- shows the lock's notice; a mode already running when the guard arms is switched off.
 
 local M = {}
 
@@ -341,6 +347,161 @@ function M.measure_spec(token)
         lua_number(reading.engines), lua_string(reading.reason), lua_weight_parts(reading)))
 end
 
+-- The entries of the game's lua/vehicle/ai.lua that set a car's AI mode by name: setMode(mode) and
+-- setState({mode = ...}). The AI Control app sends setState, the pause tab and the radial menu send setMode, all
+-- as a string queued into this VM. The module's own mode changes (setState's inner setMode, toggleTrafficMode,
+-- reset) call its file locals and never pass the wrap; the lock's toggleAITraffic filter closes that key on GE.
+local AI_MODE_ENTRIES = {"setMode", "setState"}
+
+-- The one mode the guard lets through.
+local AI_MODE_OFF = "disabled"
+
+-- Stash keys of the genuine entries, ON the ai table like the recovery ones, so a reload of this extension finds
+-- them and never mistakes its own wrapper for the original.
+local AI_ORIG_PREFIX = "beamcomp_orig_"
+
+-- The guard's state in this VM: `armed` while GE has it armed; `unswitched` is a running mode the switch-off could
+-- not end, so the re-sent arm reports that failure once and not every second.
+local ai_lock = {armed = false, unswitched = nil}
+
+-- The mode a call asks for: setMode's argument, setState's `mode` field. nil when it names none (a setState that
+-- only changes the target, say), and such a call goes through.
+local function requested_mode(entry, argument)
+    if entry == "setMode" then
+        return argument
+    end
+    return type(argument) == "table" and argument.mode or nil
+end
+
+-- The genuine entry from its stash, or nil when nothing is stashed.
+local function original_entry(entry)
+    local original = type(ai) == "table" and ai[AI_ORIG_PREFIX .. entry] or nil
+    return type(original) == "function" and original or nil
+end
+
+-- Hand an allowed call to the genuine entry. After the disarm the genuine entry is back on its field, so a kept
+-- copy of a guard passes the call there.
+local function pass_through(entry, guard, ...)
+    local original = original_entry(entry)
+    if not original and type(ai) == "table" and ai[entry] ~= guard then
+        original = ai[entry]
+    end
+    if type(original) == "function" then
+        return original(...)
+    end
+end
+
+-- Tell GE, which shows the lock's notice, and give the AI Control app the car's real state: the app shows the mode
+-- the player picked until the ai module reports one, and a refusal must answer the menu.
+local function refuse_mode(mode)
+    forward(string.format("on_ai_mode_refused(%s, %s)", lua_number(obj:getId()), lua_string(tostring(mode))))
+    if type(ai.stateChanged) == "function" then
+        ai.stateChanged()
+    end
+end
+
+local function guard_for(entry)
+    local function guard(argument, ...)
+        local mode = requested_mode(entry, argument)
+        if ai_lock.armed and mode ~= nil and mode ~= AI_MODE_OFF then
+            local ok, err = pcall(refuse_mode, mode)
+            if not ok then
+                log("W", "beamcomp.lock",
+                    "refused AI mode '" .. tostring(mode) .. "', report failed: " .. tostring(err))
+            end
+            return
+        end
+        return pass_through(entry, guard, argument, ...)
+    end
+    return guard
+end
+
+-- One guard per entry for the life of this module, so an arm can tell its own guard from anything else.
+local ai_mode_guards = {}
+for _, entry in ipairs(AI_MODE_ENTRIES) do
+    ai_mode_guards[entry] = guard_for(entry)
+end
+
+-- Put the guards on the ai table, stashing each genuine entry once. Returns the entries now guarded, the ones this
+-- ai module lacks (ADR-0017: every touchpoint probed, a missing one named), and how many fields had to be pointed at
+-- a guard: 0 when an earlier arm already had them all.
+local function install_ai_mode_guard()
+    if type(ai) ~= "table" then
+        return {}, {"ai"}, 0
+    end
+    local wrapped, missing, changed = {}, {}, 0
+    for _, entry in ipairs(AI_MODE_ENTRIES) do
+        local guard = ai_mode_guards[entry]
+        local stash_key = AI_ORIG_PREFIX .. entry
+        if ai[stash_key] == nil and type(ai[entry]) == "function" and ai[entry] ~= guard then
+            ai[stash_key] = ai[entry]
+        end
+        if type(ai[stash_key]) == "function" then
+            if ai[entry] ~= guard then
+                ai[entry] = guard
+                changed = changed + 1
+            end
+            wrapped[#wrapped + 1] = "ai." .. entry
+        else
+            missing[#missing + 1] = "ai." .. entry
+        end
+    end
+    return wrapped, missing, changed
+end
+
+-- Give the genuine entries back. A no-op where nothing is stashed.
+local function remove_ai_mode_guard()
+    if type(ai) ~= "table" then
+        return
+    end
+    for _, entry in ipairs(AI_MODE_ENTRIES) do
+        local stash_key = AI_ORIG_PREFIX .. entry
+        if ai[stash_key] ~= nil then
+            ai[entry] = ai[stash_key]
+            ai[stash_key] = nil
+        end
+    end
+end
+
+-- A mode running when the guard arms (picked in free roam, say) is switched off through the genuine setMode, and GE
+-- hears which mode it was and what the car runs now. A failure is reported once per mode, not on every re-sent arm.
+local function switch_off_running_mode()
+    local mode = type(ai) == "table" and ai.mode or nil
+    if mode == nil or mode == AI_MODE_OFF then
+        ai_lock.unswitched = nil
+        return
+    end
+    local set_mode = original_entry("setMode") or ai.setMode
+    pcall(set_mode, AI_MODE_OFF)
+    local now = ai.mode
+    if now ~= AI_MODE_OFF and ai_lock.unswitched == mode then
+        return
+    end
+    ai_lock.unswitched = now ~= AI_MODE_OFF and mode or nil
+    forward(string.format("on_ai_mode_switched_off(%s, %s, %s)", lua_number(obj:getId()),
+        lua_string(tostring(mode)), lua_string(tostring(now))))
+end
+
+-- GE arms the guard on the own race car from staging to the race's end and re-sends this about once a second
+-- (race/lock.lua), so a VM rebuilt by a respawn is guarded again; a repeat stacks nothing. The install is reported
+-- only when it changed something, so the repeats stay silent.
+function M.on_ai_lock_arm()
+    local is_first = not ai_lock.armed
+    local wrapped, missing, changed = install_ai_mode_guard()
+    ai_lock.armed = true
+    if is_first or changed > 0 then
+        forward(string.format("on_ai_lock_armed(%s, %s, %s)", lua_number(obj:getId()),
+            lua_string(table.concat(wrapped, ", ")), lua_string(table.concat(missing, ", "))))
+    end
+    switch_off_running_mode()
+end
+
+function M.on_ai_lock_disarm()
+    remove_ai_mode_guard()
+    ai_lock.armed = false
+    ai_lock.unswitched = nil
+end
+
 -- Per-frame: while the hold is armed on an electric car, pin the throttle to 0 so instant motor torque
 -- cannot creep through the soft GE freeze. No-op for combustion cars and when not armed. updateGFX is
 -- the VE graphics-frame hook; whether it clamps fast enough versus a physics-step hook is to be
@@ -356,10 +517,12 @@ end
 
 -- Restore vanilla recovery and drop the freeze hold if the extension is unloaded mid-race (hot
 -- reload), so the recover keys never stay hijacked and no throttle clamp survives on a dead override.
+-- The AI mode entries go back too; GE's next re-sent arm guards them again while the lock stands.
 function M.onExtensionUnloaded()
     disarm()
     freeze_hold = false
     is_electric = nil
+    M.on_ai_lock_disarm()
 end
 
 return M
