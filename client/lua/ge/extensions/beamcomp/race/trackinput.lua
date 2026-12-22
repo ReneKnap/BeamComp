@@ -18,7 +18,7 @@
 local M = {}
 
 local lock = require("beamcomp/race/lock")
-local placement = require("beamcomp/race/placement")
+local partscene = require("beamcomp/race/partscene")
 
 local LOG_TAG = "beamcomp.track"
 
@@ -289,23 +289,14 @@ function M.camera()
     return dir and {pos = plain(pos), dir = dir} or nil
 end
 
--- Where `ray` meets the static world (terrain and static meshes; vehicles do not count), snapped to the surface under
--- the hit like a placed gate, or nil plus why not.
+-- Where `ray` meets the static world (terrain and static meshes; vehicles and the track's own parts do not count),
+-- snapped to the surface under the hit like a placed gate, or nil plus why not.
 function M.ground_point(ray)
-    if type(castRayStatic) ~= "function" or type(vec3) ~= "function" then
-        return nil, "this game version has no castRayStatic"
+    local hit, why = partscene.cast(ray, M.RAY_LENGTH)
+    if not hit then
+        return nil, why
     end
-    local ok, distance = pcall(castRayStatic, vec3(ray.pos.x, ray.pos.y, ray.pos.z),
-        vec3(ray.dir.x, ray.dir.y, ray.dir.z), M.RAY_LENGTH)
-    if not ok or type(distance) ~= "number" or distance < 0 or distance >= M.RAY_LENGTH then
-        return nil, string.format("nothing within %.0f m", M.RAY_LENGTH)
-    end
-    local hit = {
-        x = ray.pos.x + ray.dir.x * distance,
-        y = ray.pos.y + ray.dir.y * distance,
-        z = ray.pos.z + ray.dir.z * distance,
-    }
-    hit.z = placement.ground_z(hit.x, hit.y, hit.z, M.GROUND_WINDOW) or hit.z
+    hit.z = partscene.ground_z(hit.x, hit.y, hit.z, M.GROUND_WINDOW) or hit.z
     return hit
 end
 
