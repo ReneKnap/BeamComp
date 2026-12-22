@@ -13,7 +13,7 @@ import { SETUP_DATA, STORED_FORM, GRIDS, POOL_NAMES } from './setup.scenarios.mj
 
 const APP = 'BeamCompSetup';
 const UI_BUILD = '0.11.0-aicontrol-avoidcars-r1/2026-12-20';
-const MOUNT_LINE = `[beamcomp.ui] setup panel: vue app mounted (ui ${UI_BUILD}, shared vuebase-r1 from /ui/modules/apps/BeamCompShared)`;
+const MOUNT_LINE = `[beamcomp.ui] setup panel: vue app mounted (ui ${UI_BUILD}, shared vuebase-r2 from /ui/modules/apps/BeamCompShared)`;
 const GUARD_LINE = "[beamcomp.ui] setup panel: fields pause the game keys through the game's vBngTextInput directive";
 
 // What the panel writes to the CEF console (consoleReporter) while `run` runs.

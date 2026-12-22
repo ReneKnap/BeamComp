@@ -165,7 +165,7 @@ test('a throwing hook handler stays inside: reported once, later listeners still
 
 test('the boundary writes the mount line with the UI build and where the shared helpers came from', async () => {
     const app = await mountBoundaryFixture('none');
-    assert.deepEqual(window.__fixtureReports, [`vue app mounted (ui test-build, shared vuebase-r1 from ${SHARED})`]);
+    assert.deepEqual(window.__fixtureReports, [`vue app mounted (ui test-build, shared vuebase-r2 from ${SHARED})`]);
     await app.unmount();
 });
 
@@ -179,7 +179,7 @@ test('an error while mounting travels on to the game error box, reported first',
     assert.ok(app.query('.harness-error-box'), 'the host shows its error box');
     assert.deepEqual(window.__fixtureReports, [
         'error while mounting in setup function: Error: setup failed',
-        `vue app mounted with 1 error(s), handed to the game (ui test-build, shared vuebase-r1 from ${SHARED})`,
+        `vue app mounted with 1 error(s), handed to the game (ui test-build, shared vuebase-r2 from ${SHARED})`,
     ]);
     await app.unmount();
 });
