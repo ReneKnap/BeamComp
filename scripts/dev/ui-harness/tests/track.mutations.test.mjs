@@ -11,6 +11,8 @@ import {
     assertMouseKeyLine,
     assertMouseRow, assertNameVerdict, assertPlaceWith, assertPlacing, assertSave, assertSavedList, assertTypingGuard,
     assertTypingGuardFallback, assertUndo,
+    assertEditSwitch, assertEmptyPartLists, assertPartList, assertPartListAskedOnce, assertPartPlacing,
+    assertPartSearchGuard, assertSelectedPart,
 } from './track.checks.mjs';
 
 await installDom();
@@ -35,7 +37,7 @@ const MUTATIONS = [
     {
         what: 'the UI build drifts from BUILD_MARKER',
         file: `${APP}/app.vue`,
-        find: "const UI_BUILD = '0.11.0-aicontrol-avoidcars-r1/2026-12-20';",
+        find: "const UI_BUILD = '0.11.0-trackprops-r2/2026-12-22';",
         replace: "const UI_BUILD = '0.10.0-trackeditor-r1/2026-12-04';",
         check: assertMountLine,
     },
@@ -234,6 +236,90 @@ const MUTATIONS = [
         find: "control: 'ctrl z'",
         replace: "control: 'ctrl y'",
         check: assertMouseKeyLine,
+    },
+    {
+        what: 'the parts show although the gates are placed from the car',
+        file: `${APP}/track.js`,
+        find: "return state.value.active && state.value.mouse && state.value.parts.what === 'parts';",
+        replace: "return state.value.active && state.value.parts.what === 'parts';",
+        check: assertEditSwitch,
+    },
+    {
+        what: 'the crosshair offers to place a row',
+        file: `${APP}/PartsSection.vue`,
+        find: "return !!parts().file && parts().form !== 'row';",
+        replace: 'return !!parts().file;',
+        check: assertPartPlacing,
+    },
+    {
+        what: 'a nearly full track is not told',
+        file: `${APP}/PartsSection.vue`,
+        find: 'return parts().nearlyFull ? ',
+        replace: 'return false ? ',
+        check: assertPartPlacing,
+    },
+    {
+        what: 'a step on a part setting starts from zero',
+        file: `${APP}/track.js`,
+        find: '((Number(selected[knob]) || 0) + delta)',
+        replace: '(0 + delta)',
+        check: assertSelectedPart,
+    },
+    {
+        what: 'a row offers the tilt of a single part',
+        file: `${APP}/track.js`,
+        find: '!(knob.singleOnly && selected.row)',
+        replace: 'true',
+        check: assertSelectedPart,
+    },
+    {
+        what: 'the slope switch sends the same for on and off',
+        file: `${APP}/track.js`,
+        find: "setPartKnob('followSlope', isOn ? 1 : 0);",
+        replace: "setPartKnob('followSlope', 1);",
+        check: assertSelectedPart,
+    },
+    {
+        what: 'the slope switch always shows on',
+        file: `${APP}/PartsSection.vue`,
+        find: ':class="{ on: parts().selected.followSlope }"',
+        replace: ':class="{ on: true }"',
+        check: assertSelectedPart,
+    },
+    {
+        what: 'the parts list is asked for with every push',
+        file: `${APP}/track.js`,
+        find: ' || partListAsked === map',
+        replace: '',
+        check: assertPartListAskedOnce,
+    },
+    {
+        what: "another map's parts stay on offer",
+        file: `${APP}/PartList.vue`,
+        find: ' && partList.value.map === state.value.parts.map',
+        replace: '',
+        check: assertPartListAskedOnce,
+    },
+    {
+        what: 'every row of a category is rendered at once',
+        file: `${APP}/PartRows.vue`,
+        find: 'props.files.slice(0, limit.value)',
+        replace: 'props.files',
+        check: assertPartList,
+    },
+    {
+        what: 'the search is content with one of its words',
+        file: `${APP}/parts.js`,
+        find: 'words.every(',
+        replace: 'words.some(',
+        check: assertPartList,
+    },
+    {
+        what: 'the search field loses the typing guard',
+        file: `${APP}/PartList.vue`,
+        find: '<input v-model="partForm.search" v-typing-guard type="text"',
+        replace: '<input v-model="partForm.search" type="text"',
+        check: assertPartSearchGuard,
     },
 ];
 

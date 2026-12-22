@@ -15,11 +15,24 @@
                     @click="track.placeWith('car')">Car</button>
             </div>
         </div>
+        <!-- What the mouse edits, gates or parts and never both (ADR-0070 amendment 2026-12-22). -->
+        <div v-if="state.active && state.mouse" class="bc-editbar">
+            <span>Edit</span>
+            <div class="bc-seg">
+                <button :class="{ on: !track.editsParts() }" v-bc-tip="() => track.tip('editGates')"
+                    @click="track.editWhat('gates')">Gates</button>
+                <button :class="{ on: track.editsParts() }" v-bc-tip="() => track.tip('editParts')"
+                    @click="track.editWhat('parts')">Parts</button>
+            </div>
+        </div>
         <div class="bc-scroll">
             <TrackSection />
             <!-- The sections below show themselves only while a track is being edited (state.active). -->
-            <PlaceSection />
-            <GatesSection />
+            <PartsSection v-if="track.editsParts()" />
+            <template v-else>
+                <PlaceSection />
+                <GatesSection />
+            </template>
             <SaveSection />
             <SavedSection />
         </div>
@@ -33,7 +46,7 @@
 <script setup>
 // The track editor (ADR-0069): an on-demand, admin-only panel to build a race on the current map by driving it. Opened
 // by the server-gated /trackui relay or the race-setup panel's New track… / Edit track…. GE owns the session and pushes
-// it here whole; this component creates the panel state (track.js), listens to GE's two hooks and the engine's key
+// it here whole; this component creates the panel state (track.js), listens to GE's four hooks and the engine's key
 // bindings, and hands the state to the sections.
 import { onMounted, provide } from 'vue';
 import { consoleReporter } from '../BeamCompShared/errors.js';
@@ -42,6 +55,7 @@ import { vBcTip } from '../BeamCompShared/tips.js';
 import { createTrackEditor, TRACK_KEY } from './track.js';
 import { chooseTypingGuard, TYPING_GUARD_KEY } from './typing.js';
 import GatesSection from './GatesSection.vue';
+import PartsSection from './PartsSection.vue';
 import PlaceSection from './PlaceSection.vue';
 import SaveSection from './SaveSection.vue';
 import SavedSection from './SavedSection.vue';
@@ -60,6 +74,7 @@ hooks.on('BeamCompTrackState', track.onState);
 hooks.on('BeamCompTrackList', track.onList);
 // GE's verdict on the name in the Save field (init.lua M.track_check_name).
 hooks.on('BeamCompTrackName', track.onNameVerdict);
+hooks.on('BeamCompTrackParts', track.onParts);
 // The key of the placement action, for the line under the car's button.
 hooks.on('InputBindingsChanged', track.onBindings);
 
@@ -88,10 +103,10 @@ onMounted(() => {
   font-weight: 700; cursor: pointer; }
 .bc-close { background: #444; color: #ddd; }
 .bc-close.bc-armed { background: #a33; color: #fff; }
-/* The Place with switch: a bar of its own under the toolbar, its two buttons the panel's segmented ones. */
-.bc-modebar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+/* The Place with and Edit switches: bars of their own under the toolbar, their buttons the panel's segmented ones. */
+.bc-modebar, .bc-editbar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 6px 10px;
   border-bottom: 1px solid rgba(255,255,255,0.12); }
-.bc-modebar > span { flex: 0 0 auto; color: #cdd; }
+.bc-modebar > span, .bc-editbar > span { flex: 0 0 70px; color: #cdd; }
 
 /* The building blocks every section shares, in ONE block under the panel root (:deep reaches the sections), with the
    grid editor's look. */

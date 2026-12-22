@@ -20,11 +20,15 @@
 -- selection from before the change. A run of changes to the same knob on the same gate is one step. A step that
 -- changed the driven line (a gate placed from the car) also keeps the line and the recording state, and gives them
 -- back.
+--
+-- The track's parts (barriers, signs, rows of them) live in the same session, so save, load, undo and the unsaved flag
+-- cover them; race/parteditor.lua changes them.
 
 local M = {}
 
 local customtrack = require("beamcomp/race/customtrack")
 local checkpoints = require("beamcomp/race/checkpoints")
+local trackparts = require("beamcomp/race/trackparts")
 
 -- The five knobs of the selected gate, their bounds. Width is absolute, the other four are offsets.
 M.KNOBS = {
@@ -96,6 +100,8 @@ local function fresh_state(session)
         travelled = 0,
         last_position = nil,
         selected = nil,           -- the selected gate's position in `gates`
+        parts = trackparts.read(nil), -- {shapes, items}; both lists are replaced or appended to, their entries never changed
+        part = nil,               -- the selected part's index in `parts.items`
         dirty = false,
         saving_version = nil,     -- the version the last record handed to the server was taken at
         undo = {},                -- {what, snapshot, knob?, gate?}, the newest last
@@ -281,11 +287,16 @@ local function copy_point(point)
     return point and {x = point.x, y = point.y, z = point.z} or nil
 end
 
+-- The parts as an undo step keeps them: lists of their own over the same entries, which no edit changes in place.
+local function copy_parts(parts)
+    return trackparts.read({parts = parts})
+end
+
 -- The course as it stands, as copies: what one undo step gives back. `with_line` keeps the driven line and the
 -- recording state too, for a step that changes them.
 local function snapshot(with_line)
     local state = M.state
-    local snap = {gates = {}, selected = state.selected}
+    local snap = {gates = {}, selected = state.selected, parts = copy_parts(state.parts), part = state.part}
     for i, gate in ipairs(state.gates) do
         snap.gates[i] = copy_gate(gate)
     end
@@ -306,6 +317,8 @@ local function restore(snap)
     local state = M.state
     state.gates = snap.gates
     state.selected = snap.selected
+    state.parts = snap.parts
+    state.part = snap.part
     if snap.line then
         state.line = snap.line
         state.recording = snap.recording
@@ -358,8 +371,23 @@ function M.cancel_edit()
     end
 end
 
+-- A change the parts editor (race/parteditor.lua) made to M.state.parts: it counts like any other.
+M.touch = changed
+
+-- Push the undo step of a parts knob that turns the item `before` into `after`, unless the newest step is the same knob's
+-- and ended in `before`: then this change joins it.
+function M.record_part_knob(what, knob, before, after)
+    local top = M.state.undo[#M.state.undo]
+    if not (top and top.knob == knob and top.gate == before) then
+        record(what, {knob = knob})
+        top = M.state.undo[#M.state.undo]
+    end
+    top.gate = after
+end
+
 -- Whether a change of `knob` on `gate` continues the run the newest step started. Any other step, and an undo,
--- end the run: the gate is compared by its table, and a restored course is made of copies.
+-- end the run: the gate is compared by its table, a restored course is made of copies, and M.undo drops the table a
+-- parts step ended in.
 local function continues_knob_run(knob, gate)
     local top = M.state.undo[#M.state.undo]
     return top ~= nil and top.knob == knob and top.gate == gate
@@ -380,6 +408,9 @@ function M.undo()
     end
     restore(step.snapshot)
     changed()
+    if state.undo[#state.undo] then
+        state.undo[#state.undo].gate = nil
+    end
     return true, step.what
 end
 
@@ -425,6 +456,7 @@ function M.open(map, name, record)
     for _, point in ipairs(type(record.line) == "table" and record.line or {}) do
         state.line[#state.line + 1] = {x = point.x, y = point.y, z = point.z}
     end
+    state.parts = trackparts.read(record)
     state.selected = 1
     M.state = state
     return true
@@ -789,14 +821,20 @@ local function course_record()
     return record
 end
 
--- The record to store: the gates, the driven line thinned, the facts computed. Remembers the version it was taken
--- at, so the server's answer clears `dirty` only when nothing changed since (M.mark_saved).
-function M.to_record()
+-- The session as a record: the gates, the driven line thinned, the parts, the facts computed.
+function M.preview_record()
     local record = course_record()
     record.line = customtrack.thin_line(line_to_finish())
+    record.parts = trackparts.compact(M.state.parts)
     record.facts = customtrack.facts(record)
-    M.state.saving_version = M.state.version
     return record
+end
+
+-- The record to store. Remembers the version it was taken at, so the server's answer clears `dirty` only when nothing
+-- changed since (M.mark_saved).
+function M.to_record()
+    M.state.saving_version = M.state.version
+    return M.preview_record()
 end
 
 -- What the AI route of the session is decided from (init.lua M.tracks.route_decision, ADR-0069 amendment 2026-12-05):

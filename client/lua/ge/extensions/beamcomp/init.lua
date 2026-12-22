@@ -120,6 +120,12 @@ M.tracks = {}
 -- glue. Table fields for the same reason as the rest.
 M.trackinput = require("beamcomp/race/trackinput")
 M.trackmouse = require("beamcomp/race/trackmouse")
+-- The track editor's parts (ADR-0069 amendment 2026-12-22): race/partlist.lua lists the shapes there are,
+-- race/parteditor.lua edits the session's parts (no engine call), race/partscene.lua measures shapes, shows the
+-- editor's parts and writes a race's. Table fields for the same reason as the rest.
+M.partlist = require("beamcomp/race/partlist")
+M.parteditor = require("beamcomp/race/parteditor")
+M.partscene = require("beamcomp/race/partscene")
 -- What the AI were armed with (ADR-0036 amendment 2026-12-06): race/ai.lua owns the question one AI car is
 -- asked once per race and the line that comes of it, M.aidrive below (beside onAiRouteDone) keeps the open
 -- question in M.state.ai_probe. A table field for the same reason as the rest.
@@ -280,7 +286,7 @@ local DASH_REFRESH_SETTLE = 0.75
 -- beammp-client-mod-cache-stale). Bump when shipping a client-visible fix that needs an in-game re-test.
 -- A release build carries its version; a test build between releases appends what it adds
 -- (0.11.0-<item>-r1), so the log names the build being tested.
-local BUILD_MARKER = "0.11.0-aicontrol-avoidcars-r1/2026-12-20"
+local BUILD_MARKER = "0.11.0-trackprops-r2/2026-12-22"
 
 -- Speed (m/s) at or below which a car counts as STOPPED. One number, deliberately shared by the only two
 -- questions in this mod that ask it, so the two can never drift apart (user decision 2026-09-03, "dann ist
@@ -888,7 +894,7 @@ local function handle_race_start(payload)
     -- its answer is still in flight. Ask (again): the server serves it from its cache, and
     -- handle_track_data spawns the props the moment they land, still inside the frozen pre-race phases. A
     -- duplicate request is harmless (the server dedupes on its waiting set), and a client that has the
-    -- track never gets here at all. A custom track is raced from the relay everywhere and has no scenery.
+    -- track never gets here at all. A custom track is raced from the relay everywhere, and its parts come with it.
     if race.relayed and #(race.prefabFiles or {}) == 0 and not M.customtrack.is_custom_id(race.raceId) then
         log("I", LOG_TAG, "track '" .. tostring(race.raceId) .. "' raced from the relay without its scenery ("
             .. tostring(race.relayed) .. ") -- requesting it")
@@ -1009,6 +1015,7 @@ local function handle_race_start(payload)
     local grinder_seed, prop_before
     M.state.prop_names, M.state.cone_ids, grinder_seed, prop_before = props.load(race.prefabFiles or {},
         payload.propOwner, race.coneFiles or {})
+    M.tracks.tell_missing(race.missingPieces)
     -- The host keeps the pre-load vehicle snapshot for the whole race: it is what "a prop" MEANS
     -- (ADR-0062). Everything that appeared since, minus the cars this client put on the grid itself, is
     -- one -- re-derivable, so BeamMP re-spawning the props under new ids a few seconds from now changes
@@ -6337,6 +6344,7 @@ M.tracks.LIST_WAIT = 2.0    -- seconds an answer waits for the server's list of 
 M.tracks.FETCH_WAIT = 2.5   -- seconds an action waits for a track's record
 M.tracks.KEY_REPEAT = 0.15  -- a second press of the same key within this is the same press (a stale listener)
 M.tracks.PUSH_EVERY = 0.5   -- seconds between panel pushes while the driven line is recorded
+M.tracks.SETTLE_WAIT = 0.3  -- seconds without a change after which moved parts are made solid (one collision rebuild)
 
 -- The placement key, registered with BeamMP's keybind API (MPKeybindsGE): a proper action under Options > Controls >
 -- BeamMP that exists only while connected to a BeamComp server. No default key: any default collides with somebody's
@@ -6378,6 +6386,8 @@ M.tracks.key_pressed = {}    -- what -> os.clockhp() of its last press
 M.tracks.push_wait = 0
 M.tracks.last_result = nil   -- the server's answer to this client's last save or delete, for the panel
 M.tracks.seen_session = nil  -- the editor session the default mode last looked at (M.tracks.session_step)
+M.tracks.parts_shown = nil   -- the session's parts the world shows (M.tracks.parts_step), nil for none
+M.tracks.parts_wait = 0      -- seconds until they are made solid
 
 -- Ask the server for the current map's tracks. `target` names who asked, for the log line.
 function M.tracks.request_list(target)
@@ -6577,6 +6587,7 @@ function M.tracks.open_record(name, record)
         notice.say("Track '" .. name .. "' cannot be opened: " .. tostring(reason), "warning")
     else
         log("I", M.tracks.LOG_TAG, "editing track '" .. name .. "'")
+        M.tracks.tell_missing(M.partscene.count_missing(M.trackeditor.state.parts))
     end
     M.tracks.push_state()
 end
@@ -6652,6 +6663,7 @@ function M.tracks.leave(exit)
         row = {panel = setup.PANEL_FORGET, camera = M.gridcam.DROP}
     end
     M.tracks.mouse_off(exit, row.camera)
+    M.tracks.hide_parts()
     M.trackeditor.clear()
     M.state.track_editor_open = false
     M.uilayout.remove("beamCompTrackEditor")
@@ -6695,6 +6707,8 @@ function M.tracks.push_state()
     summary.mouse = M.tracks.mouse.on
     summary.mouseKeys = M.tracks.mouse.keys
     summary.aiVerdict = M.tracks.verdict.text
+    summary.parts = M.parteditor.summary()
+    summary.parts.map = maps.current()
     guihooks.trigger("BeamCompTrackState", summary)
 end
 
@@ -6763,7 +6777,7 @@ M.tracks.ROUTE_GROUND_WINDOW = 3.0
 
 -- The surface under a straight stretch of an AI route (race/ai.lua M.track_route).
 function M.tracks.route_ground(x, y, z)
-    return placement.ground_z(x, y, z, M.tracks.ROUTE_GROUND_WINDOW)
+    return M.partscene.ground_z(x, y, z, M.tracks.ROUTE_GROUND_WINDOW)
 end
 
 -- How the AI of a custom race find their way, decided without building the route (ADR-0069 decision 6 and its
@@ -7004,12 +7018,51 @@ function M.tracks.session_step()
     M.gridcam.to_point(target, forward, "track loaded", what, M.tracks.LOG_TAG)
 end
 
--- Every frame: the waits, the default mode, the mouse mode, the AI route line, and the driven line while it is
--- recorded.
+-- Pieces of a track's parts are left out because this game does not have their shape. The log names the shapes.
+function M.tracks.tell_missing(count)
+    if count and count > 0 then
+        notice.say(string.format("%d piece(s) of this track are missing in your game and left out.", count), "warning")
+    end
+end
+
+function M.tracks.hide_parts()
+    M.partscene.clear()
+    M.tracks.parts_shown = nil
+end
+
+-- The world shows the session's parts while the editor is open. Watched, so every change of them (a press, a knob, an
+-- undo, a load) is covered. They move without collision and become solid once nothing changed for SETTLE_WAIT, because a
+-- collision rebuild is too slow for every frame. A race and the grid editor spawn the track's parts themselves, so the
+-- editor's never stand beside those.
+function M.tracks.parts_step(dt)
+    local editor = M.trackeditor.state
+    if not (M.state.track_editor_open and editor.active) or M.tracks.race_is_on() or grideditor.state.active then
+        if M.tracks.parts_shown then
+            M.tracks.hide_parts()
+        end
+        return
+    end
+    if M.tracks.parts_shown ~= editor.parts then
+        M.partscene.sync(editor.parts)
+        M.tracks.parts_shown = editor.parts
+        M.tracks.parts_wait = M.tracks.SETTLE_WAIT
+    end
+    if M.tracks.mouse.gesture then
+        return
+    end
+    M.tracks.parts_wait = M.tracks.parts_wait - (dt or 0)
+    if M.tracks.parts_wait <= 0 then
+        M.partscene.settle()
+    end
+end
+
+-- Every frame: the waits, the default mode, the mouse mode, the parts, the AI route line, and the driven line while it
+-- is recorded.
 function M.tracks.step(dt)
     M.tracks.step_waiting()
     M.tracks.session_step()
     M.tracks.mouse_step(dt)
+    M.tracks.parts_step(dt)
     M.tracks.verdict_step()
     local editor = M.trackeditor.state
     if not editor.active or not editor.recording or M.state.race then
@@ -7253,11 +7306,15 @@ function M.tracks.mouse_pick(cursor, course, closed)
 end
 
 -- What a press now would pick, with the name the world shows beside it; nil without a session, with the cursor over the
--- window or over nothing.
+-- window or over nothing. While the mode edits parts it is {part = the pick of race/parteditor.lua}.
 function M.tracks.mouse_hover(cursor)
     local editor = M.trackeditor.state
     if not editor.active or not cursor.ray or M.trackinput.ui_has_mouse() then
         return nil
+    end
+    if M.parteditor.is_on() then
+        local part = M.parteditor.pick(cursor.ray, cursor.ground)
+        return part.kind ~= "none" and {part = part} or nil
     end
     local course = M.trackeditor.course_poses()
     local closed = editor.kind == "circuit"
@@ -7309,7 +7366,7 @@ function M.tracks.mouse_new_gate(pick, look)
     local point = pick.point
     local surface = point.z
     if pick.kind == "line" and not pick.on_ground then
-        surface = placement.ground_z(point.x, point.y, point.z, M.trackinput.GROUND_WINDOW) or point.z
+        surface = M.partscene.ground_z(point.x, point.y, point.z, M.trackinput.GROUND_WINDOW) or point.z
     end
     local heading = M.trackmouse.start_heading(slot.previous and slot.previous.pose, point, look)
     local label = (pick.kind == "line" and "insert " or "place ") .. slot.name
@@ -7338,9 +7395,40 @@ function M.tracks.mouse_picked(pick, course)
     return "free ground"
 end
 
+-- A press as mouse_follow and mouse_finish read it: what it picked in words, its point on the ground `at` (nil when
+-- there is none), and the cursor it started from.
+function M.tracks.mouse_gesture(number, picked, at, cursor)
+    return {number = number, picked = picked, at = at, xy0 = cursor.xy, xy_source = cursor.xy_source,
+        dir0 = cursor.ray.dir, moved = 0, active = false, saw_down = false, up_frames = 0}
+end
+
+-- A press while the mode edits parts (race/parteditor.lua): a part is selected, free ground gets the chosen part or the
+-- start of a row. `part` is that module's own gesture.
+function M.tracks.part_press(number, cursor)
+    local mouse = M.tracks.mouse
+    local pick = M.parteditor.pick(cursor.ray, cursor.ground)
+    if pick.kind == "none" then
+        M.tracks.mouse_line(string.format("mouse press %d: nothing under the cursor (%s)", number,
+            tostring(cursor.why)))
+        return
+    end
+    local picked = M.parteditor.picked_name(pick)
+    local part, why = M.parteditor.press(pick, cursor.ground, mouse.camera and mouse.camera.dir or cursor.ray.dir)
+    if not part then
+        notice.say(tostring(why), "warning")
+        M.tracks.mouse_line(string.format("mouse press %d: %s refused: %s", number, picked, tostring(why)))
+        return
+    end
+    mouse.gesture = M.tracks.mouse_gesture(number, picked, cursor.ground, cursor)
+    mouse.gesture.part = part
+    mouse.hover = nil
+    M.tracks.push_state()
+end
+
 -- The left button went down in the world (M.track_mouse_button). A press over the window, in a menu or on nothing
 -- changes nothing; a press on a gate selects it, on a post of the selected gate grabs the post, anywhere else places a
 -- gate with its start value. What follows, a click, a hold or a drag, is decided as the mouse moves (mouse_follow).
+-- While the mode edits parts, part_press answers instead.
 function M.tracks.mouse_press()
     local mouse = M.tracks.mouse
     if not mouse.on then
@@ -7368,6 +7456,10 @@ function M.tracks.mouse_press()
         M.tracks.mouse_line(string.format("mouse press %d: no cursor ray (%s)", number, tostring(cursor.why)), "W")
         return
     end
+    if M.parteditor.is_on() then
+        M.tracks.part_press(number, cursor)
+        return
+    end
     local editor = M.trackeditor.state
     local course = M.trackeditor.course_poses()
     local pick = M.tracks.mouse_pick(cursor, course, editor.kind == "circuit")
@@ -7376,9 +7468,8 @@ function M.tracks.mouse_press()
             tostring(cursor.why)))
         return
     end
-    local gesture = {number = number, picked = M.tracks.mouse_picked(pick, course), at = cursor.ground
-        or pick.point, xy0 = cursor.xy, xy_source = cursor.xy_source, dir0 = cursor.ray.dir, moved = 0,
-        active = false, saw_down = false, up_frames = 0}
+    local gesture = M.tracks.mouse_gesture(number, M.tracks.mouse_picked(pick, course), cursor.ground or pick.point,
+        cursor)
     if pick.kind == "gate" or pick.kind == "post" then
         local entry = course[pick.position]
         gesture.kind = pick.kind
@@ -7446,7 +7537,8 @@ function M.tracks.mouse_release_missed(gesture)
 end
 
 -- A held press follows the mouse: a new gate turns (right) and widens (up), a gate moves, a post turns and widens its
--- gate. Until the motion passes the drag threshold the press is a click, and nothing but the press itself changed.
+-- gate, a part does what race/parteditor.lua says. Until the motion passes the drag threshold the press is a click, and
+-- nothing but the press itself changed.
 function M.tracks.mouse_follow(gesture, cursor, dt)
     if M.tracks.mouse_release_missed(gesture) or not cursor.ray then
         return
@@ -7475,7 +7567,9 @@ function M.tracks.mouse_follow(gesture, cursor, dt)
             M.trackeditor.begin_edit("turn and width of " .. gesture.name)
         end
     end
-    if gesture.kind == "place" then
+    if gesture.part then
+        M.parteditor.follow(gesture.part, cursor.ground, dx)
+    elseif gesture.kind == "place" then
         M.trackeditor.shape_gate(gesture.position, M.trackmouse.hold_shape(gesture.start, dx, dy))
     elseif cursor.ground and gesture.kind == "gate" then
         M.trackeditor.move_gate(gesture.position, cursor.ground.x + gesture.offset.x,
@@ -7529,15 +7623,21 @@ function M.tracks.mouse_finish(how)
         return
     end
     local cancelled = how:find("^cancelled") ~= nil
-    if gesture.kind == "place" or gesture.active then
-        if cancelled then
-            M.trackeditor.cancel_edit()
-        else
-            M.trackeditor.commit_edit()
+    local outcome, told
+    if gesture.part then
+        outcome, told = M.parteditor.finish(gesture.part, cancelled)
+    else
+        if gesture.kind == "place" or gesture.active then
+            if cancelled then
+                M.trackeditor.cancel_edit()
+            else
+                M.trackeditor.commit_edit()
+            end
         end
+        outcome = M.tracks.mouse_outcome(gesture, cancelled)
     end
-    local ending = gesture.kind == "place" and (gesture.active and "hold" or "click")
-        or (gesture.active and "drag" or "click")
+    local placed = gesture.kind == "place" or (gesture.part ~= nil and gesture.part.kind == "single")
+    local ending = placed and (gesture.active and "hold" or "click") or (gesture.active and "drag" or "click")
     local at = gesture.at and string.format("(%.1f, %.1f, %.1f)", gesture.at.x, gesture.at.y, gesture.at.z)
         or "no ground point"
     local cursor = gesture.xy0 and string.format("(%.0f, %.0f) via %s", gesture.xy0.x, gesture.xy0.y, gesture.xy_source)
@@ -7546,8 +7646,11 @@ function M.tracks.mouse_finish(how)
     local shown = M.tracks.cursor.shown
     M.tracks.mouse_line(string.format("mouse press %d: %s at %s, cursor %s -> %s (%s), moved %.0f px: %s "
         .. "[mouse %s, cursor %s]", gesture.number, gesture.picked, at, cursor, ending, how, gesture.moved,
-        M.tracks.mouse_outcome(gesture, cancelled), locked == nil and "lock unknown" or (locked and "locked" or "free"),
+        outcome, locked == nil and "lock unknown" or (locked and "locked" or "free"),
         shown == nil and "unknown" or (shown and "shown" or "hidden")))
+    if told then
+        notice.say(told, "warning")
+    end
     M.tracks.push_state()
 end
 
@@ -7578,6 +7681,19 @@ function M.tracks.mouse_push_soon(dt)
     end
 end
 
+-- mouse_items while the mode edits parts: the selected part, what a press would grab, the part under a hold or a drag.
+function M.tracks.part_items(mouse, items)
+    local pick = mouse.hover and mouse.hover.part or nil
+    M.parteditor.draw(pick, items)
+    if pick and pick.kind == "ground" then
+        M.trackmouse.hover_items(pick, nil, M.parteditor.hover_label(pick), mouse.camera, items)
+    end
+    local gesture = mouse.gesture
+    if gesture and gesture.part and gesture.part.editing then
+        M.parteditor.gesture_items(items)
+    end
+end
+
 -- What the world shows for the mode beyond the course: the crosshair, what a press would grab, the gate under a hold
 -- or a drag with its width and heading.
 function M.tracks.mouse_items()
@@ -7585,6 +7701,10 @@ function M.tracks.mouse_items()
     local items = {cylinders = {}, texts = {}}
     if mouse.camera then
         M.trackmouse.crosshair_items(mouse.camera, mouse.crosshair, items)
+    end
+    if M.parteditor.is_on() then
+        M.tracks.part_items(mouse, items)
+        return items
     end
     if mouse.hover then
         M.trackmouse.hover_items(mouse.hover.pick, mouse.hover.course, mouse.hover.label, mouse.camera, items)
@@ -7603,7 +7723,11 @@ end
 -- the mouse button is held, and a repeat within KEY_REPEAT is the same press.
 M.tracks.MOUSE_KEY_ACTIONS = {
     delete = function()
-        M.track_delete_gate()
+        if M.parteditor.is_on() then
+            M.track_part_delete()
+        else
+            M.track_delete_gate()
+        end
     end,
     undo = function()
         M.track_undo()
@@ -7616,6 +7740,7 @@ M.tracks.MOUSE_KEY_ACTIONS = {
 -- Leaving the level: the session, the editor and every record fetched for the old map go.
 function M.tracks.leave_level()
     M.tracks.leave("level")
+    M.parteditor.forget_choice()
     M.customtrack.forget()
     M.tracks.fetching = {}
     M.tracks.list_waiters = {}
@@ -7771,8 +7896,56 @@ function M.track_place_with(mode)
     M.tracks.push_state()
 end
 
--- Place at the crosshair (the panel's button and Enter): a new gate where the screen centre meets the ground, with the
--- start value. The path that works whatever becomes of the click.
+-- The panel's Edit switch: the mouse mode edits gates or parts, never both (ADR-0070 amendment 2026-12-22).
+function M.track_edit_what(what)
+    if M.tracks.mouse.gesture then
+        M.tracks.mouse_finish("cancelled (gates or parts chosen)")
+    end
+    M.tracks.mouse.hover = nil
+    M.tracks.answer(M.parteditor.set_what(what))
+end
+
+-- The shapes the parts section offers, once per map: the panel asks when it has none for this map, never with the state.
+function M.request_track_parts()
+    local map = maps.current()
+    if map then
+        guihooks.trigger("BeamCompTrackParts", M.partlist.of(map))
+    end
+end
+
+-- The part the next press places, by its shape's file.
+function M.track_part_choose(file)
+    if M.tracks.can_edit() then
+        local ok, reason = M.parteditor.choose(file)
+        log("I", M.tracks.LOG_TAG, "part chosen: " .. tostring(file) .. (ok and "" or " (refused: " .. reason .. ")"))
+        M.tracks.answer(ok, reason)
+    end
+end
+
+-- Place as: "single" or "row".
+function M.track_part_form(form)
+    M.tracks.answer(M.parteditor.set_form(form))
+end
+
+-- "heading", "height", "tiltForward", "tiltSideways", or the switch "followSlope" (1 or 0).
+function M.track_part_knob(knob, value)
+    if M.tracks.can_edit() then
+        local ok, why = M.parteditor.set_knob(knob, value)
+        M.tracks.answer(ok, why)
+        if ok then
+            log("I", "beamcomp.track", string.format("part %s %s -> %s", knob, tostring(value), M.parteditor.selected_text()))
+        end
+    end
+end
+
+function M.track_part_delete()
+    if M.tracks.can_edit() then
+        M.tracks.answer(M.parteditor.delete_selected())
+    end
+end
+
+-- Place at the crosshair (the panel's button and Enter): a new gate, or the chosen part, where the screen centre meets
+-- the ground, with the start value. The path that works whatever becomes of the click.
 function M.track_crosshair()
     if not M.tracks.can_edit() then
         return
@@ -7786,6 +7959,13 @@ function M.track_crosshair()
     if not point then
         notice.say("Nothing under the crosshair.", "warning")
         log("I", M.tracks.LOG_TAG, "place at the crosshair: nothing under the screen centre")
+        return
+    end
+    if M.parteditor.is_on() then
+        local ok, reason = M.parteditor.place_at_cross(point, camera.dir)
+        log("I", M.tracks.LOG_TAG, string.format("place at the crosshair: part at (%.1f, %.1f, %.1f)%s", point.x,
+            point.y, point.z, ok and "" or " refused: " .. tostring(reason)))
+        M.tracks.answer(ok, reason)
         return
     end
     local placed, why = M.tracks.mouse_new_gate({kind = "ground", point = point}, camera.dir)
@@ -7905,8 +8085,10 @@ function M.track_save(name, overwrite)
     M.trackeditor.set_meta("name", name)
     local record = M.trackeditor.to_record()
     local encodable, encoded = pcall(jsonEncode, record)
-    log("I", M.tracks.LOG_TAG, string.format("saving track '%s' on map '%s': %d gate(s), %d line point(s), %s B",
-        name, map, #record.gates, record.line and #record.line or 0, encodable and tostring(#encoded) or "?"))
+    log("I", M.tracks.LOG_TAG, string.format(
+        "saving track '%s' on map '%s': %d gate(s), %d line point(s), %d part(s), %s B", name, map, #record.gates,
+        record.line and #record.line or 0, record.parts and #record.parts.items or 0,
+        encodable and tostring(#encoded) or "?"))
     M.tracks.last_result = nil
     send_to_server("customTrackSave", {map = map, name = name, track = record, overwrite = overwrite == "1"})
     M.tracks.push_state()
@@ -9331,8 +9513,13 @@ function M.onExtensionLoaded()
     -- the grid uses, and the three placement keys are registered with BeamMP. Both re-installed after a reload,
     -- which rebuilt the modules they live in.
     M.trackeditor.ground = function(x, y, z)
-        return placement.ground_z(x, y, z, 3)
+        return M.partscene.ground_z(x, y, z, 3)
     end
+    -- What the parts are edited with (race/parteditor.lua makes no engine call itself).
+    M.parteditor.measure = M.partscene.measure
+    M.parteditor.ground = M.partscene.ground_z
+    M.parteditor.surface = M.partscene.surface_z
+    M.parteditor.encode = jsonEncode
     -- The grid editor's ways out live in race/gridcam.lua EXITS; each row also says what a race-setup panel that
     -- stepped aside for the grid editor does, and this is how gridcam tells it.
     M.gridcam.panel_seam = function(decision, exit)
@@ -12826,6 +13013,11 @@ function M.onExtensionUnloaded()
     local mouse_ok, mouse_err = pcall(M.tracks.mouse_off, "reload", M.gridcam.RESTORE)
     if not mouse_ok then
         log("W", "beamcomp.track", "the mouse mode could not be ended on unload: " .. tostring(mouse_err))
+    end
+    -- The track editor's parts are engine objects, so they would outlive the reload too.
+    local parts_ok, parts_err = pcall(M.partscene.clear)
+    if not parts_ok then
+        log("W", "beamcomp.track", "the track editor's parts could not be removed on unload: " .. tostring(parts_err))
     end
     -- Give the grid editor's camera back while somebody still knows where it was: after the reload nothing
     -- does (ADR-0063, ADR-0052). Guarded on its own because this hook is called without a pcall, and a

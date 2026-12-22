@@ -10,9 +10,12 @@
 -- 90 = +X, width in metres), the kind, the default laps, the default AI route, the driven line and the facts the
 -- race lists show. M.build turns a record into the same race model race/parser.lua builds for a mission race
 -- (the race/dragstrip.lua way): one start position on CP0, the checkpoints in race order, every one with a
--- horizontal gate normal, and NO routePoints, so every client measures a custom track along its gates alike.
+-- horizontal gate normal, and NO routePoints, so every client measures a custom track along its gates alike. The parts
+-- (race/trackparts.lua, ADR-0069 amendment 2026-12-22) go into the model as they are stored.
 
 local M = {}
+
+local trackparts = require("beamcomp/race/trackparts")
 
 local LOG_TAG = "beamcomp.track"
 
@@ -281,6 +284,9 @@ function M.build(record, name)
         },
         checkpoints = checkpoints,
         props = {prefabFiles = {}, coneFiles = {}},
+        -- Outside `props`, which stays on the issuer's machine: this field travels with the relayed race, and every
+        -- client makes its own objects from it (race/start.lua scenery_files). Nil for a track without parts.
+        parts = trackparts.compact(trackparts.read(record)),
     }
 end
 
@@ -518,8 +524,9 @@ function M.parse(locator)
         log("W", LOG_TAG, "custom track '" .. tostring(locator.id) .. "' cannot be raced: " .. tostring(reason))
         return nil, reason
     end
-    log("I", LOG_TAG, string.format("parsed custom track '%s' (rev %s): %d checkpoint(s), %s", locator.id,
-        tostring(locator.rev), #race.checkpoints, race.meta.closed and "circuit" or "sprint"))
+    log("I", LOG_TAG, string.format("parsed custom track '%s' (rev %s): %d checkpoint(s), %s, %d part(s)", locator.id,
+        tostring(locator.rev), #race.checkpoints, race.meta.closed and "circuit" or "sprint",
+        race.parts and #race.parts.items or 0))
     return race
 end
 

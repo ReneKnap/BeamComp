@@ -33,6 +33,36 @@ export function trackState(overrides = {}) {
     };
 }
 
+// The parts half of a session as race/parteditor.lua summary() pushes it, with the mouse mode editing parts: a race
+// barrier chosen, nothing selected.
+export const BARRIER = '/art/shapes/race/s_concrete_race_barrier.dae';
+export function partsState(parts = {}, overrides = {}) {
+    return trackState({
+        mouse: true,
+        mouseKeys: true,
+        parts: {
+            what: 'parts', form: 'single', file: BARRIER, name: 's_concrete_race_barrier', count: 1, pieces: 7,
+            maxPieces: 697, fill: 0.01, nearlyFull: false, map: 'west_coast_usa', ...parts,
+        },
+        ...overrides,
+    });
+}
+
+// The shapes of a map as race/partlist.lua lists them: the race parts first, then the others by category.
+export function partList(overrides = {}) {
+    const numbered = Array.from({ length: 230 }, (_, i) => `/art/shapes/objects/crate_${String(i + 1).padStart(3, '0')}.dae`);
+    return {
+        map: 'west_coast_usa',
+        categories: [
+            { name: 'Race', files: [BARRIER, '/art/shapes/race/cone.dae'] },
+            { name: 'Map: Buildings', files: ['/levels/west_coast_usa/art/shapes/buildings/barrier_wall.dae'] },
+            { name: 'Objects', files: numbered },
+        ],
+        count: 233,
+        ...overrides,
+    };
+}
+
 // The editor open with no session (the new-track form).
 export function idleState(overrides = {}) {
     return trackState({

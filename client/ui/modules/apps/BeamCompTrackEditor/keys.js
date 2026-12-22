@@ -12,10 +12,12 @@ export const TRACK_ACTIONS = [
 // The mouse mode's fixed keys (ADR-0070): actions of BeamComp's own action map BeamCompTrackMouse, bound by default in
 // the input maps the mod ships (client/settings/inputmaps/*_beamcomp_trackmouse.json), acting only while the mode is
 // on and offered for rebinding nowhere in BeamComp. The harness compares these controls with the shipped input maps
-// and `what` with GE's handlers. `does` is what the key line says each one does.
+// and `what` with GE's handlers. `does` is what the key line says each one does, `doesToParts` what it says while the
+// mode edits parts.
 export const MOUSE_CLICK = { what: 'click', action: 'beamcompTrackMouseClick', control: 'button0' };
 export const MOUSE_KEYS = [
-    { what: 'delete', action: 'beamcompTrackMouseDelete', control: 'delete', does: 'deletes the selected gate' },
+    { what: 'delete', action: 'beamcompTrackMouseDelete', control: 'delete', does: 'deletes the selected gate',
+        doesToParts: 'deletes the selected part' },
     { what: 'undo', action: 'beamcompTrackMouseUndo', control: 'ctrl z', does: 'undoes' },
     { what: 'crosshair', action: 'beamcompTrackMouseCrosshair', control: 'enter', does: 'places at the crosshair' },
 ];
@@ -29,8 +31,9 @@ function keyLabel(control) {
 }
 
 // The mouse mode's key line: "Keys: Delete deletes the selected gate, Ctrl+Z undoes, Enter places at the crosshair."
-export function mouseKeysLine() {
-    return `Keys: ${MOUSE_KEYS.map(key => `${keyLabel(key.control)} ${key.does}`).join(', ')}.`;
+export function mouseKeysLine(editsParts = false) {
+    const does = key => (editsParts && key.doesToParts) || key.does;
+    return `Keys: ${MOUSE_KEYS.map(key => `${keyLabel(key.control)} ${does(key)}`).join(', ')}.`;
 }
 
 // The keyboard key of the placement action in an InputBindingsChanged payload, '' when it has none: what -> label.
