@@ -736,7 +736,7 @@ export async function runScenario(mount, run, { timers }) {
     }
 }
 
-export const MOUNT_LINE = '[beamcomp.ui] race HUD: vue app mounted (ui 0.11.0-aicontrol-avoidcars-r1/2026-12-20, shared vuebase-r1 from /ui/modules/apps/BeamCompShared)';
+export const MOUNT_LINE = '[beamcomp.ui] race HUD: vue app mounted (ui 0.11.0-trackprops-r1/2026-12-22, shared vuebase-r1 from /ui/modules/apps/BeamCompShared)';
 
 // Run one scenario on the Angular original and on the Vue port (served from `vfs`, so a mutation test can hand in a
 // changed copy) and fail unless the two transcripts match. Neither side may have hit an error on the way: the
