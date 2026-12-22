@@ -18,7 +18,7 @@
             <div v-if="cls.kind === 'car'" v-bc-tip="() => panel.tip('classCar')" class="bc-row">
                 <span>Car</span>
                 <!-- opts.classCar: the car list without "same as host" (a class exists to separate drivers). -->
-                <SetupDropdown
+                <PicturePicker
                     :name="`tourCar${index}`"
                     :label="cls.car ? panel.modelLabel(cls.car) : 'select car…'"
                     :options="panel.opts.classCar"
@@ -28,7 +28,7 @@
             </div>
             <div v-if="cls.kind === 'car'" v-bc-tip="() => panel.tip('classConfig')" class="bc-row">
                 <span>Config</span>
-                <SetupDropdown
+                <PicturePicker
                     :name="`tourCfg${index}`"
                     :label="classConfigLabel(cls)"
                     :options="classConfigOpts(cls)"
@@ -76,6 +76,7 @@ import { vBcTip } from '../BeamCompShared/tips.js';
 import { defaultClass } from './form.js';
 import { usePanel } from './panel.js';
 import NumberField from './NumberField.vue';
+import PicturePicker from './PicturePicker.vue';
 import SetupDropdown from './SetupDropdown.vue';
 
 const { panel, form } = usePanel();
@@ -113,7 +114,7 @@ function pickClassConfig(cls, config) {
 
 function classConfigOpts(cls) {
     const configs = (cls.car && panel.configsByModel[cls.car]) || [];
-    return [{ v: '', label: 'stock' }, ...configs.map(config => ({ v: config.config, label: config.name }))];
+    return panel.configOptsOf(cls.car, configs, 'stock');
 }
 
 // The selected config's display name from the same options the list shows: 'stock' for the default, the key as fallback.

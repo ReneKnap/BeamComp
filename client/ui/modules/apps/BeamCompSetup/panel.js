@@ -108,8 +108,9 @@ export function createPanel(root) {
 
     // ----- Option lists -------------------------------------------------------------------------------------------
 
-    // GE pushes each car as {model, label} (ADR-0037 carlist.options): the value stays the model key, only the shown
-    // text is the human name. A bare string (a GE / UI version mismatch) is tolerated.
+    // GE pushes each car as {model, label, picture?} (ADR-0037 carlist.options): the value stays the model key, only the
+    // shown text is the human name. A bare string (a GE / UI version mismatch) is tolerated. The entries in front are no
+    // cars, so they are marked for the picture tiles to list as text (TileGrid.vue).
     function rebuildRaceCarOpts() {
         const { data, opts } = panel;
         // `detail` is the race's facts line (mode, laps, checkpoints, length) as GE composed it (racelist.options).
@@ -118,15 +119,16 @@ export function createPanel(root) {
         }));
         const cars = data.cars.map(car => (typeof car === 'string'
             ? { v: car, label: car }
-            : { v: car.model, label: car.label || car.model }));
-        opts.carModel = [{ v: '', label: 'keep own' }, { v: 'random', label: 'random' },
-            { v: 'host', label: 'same as host' }, ...cars];
+            : { v: car.model, label: car.label || car.model, picture: car.picture }));
+        const keepOwn = { v: '', label: 'keep own', isPlain: true };
+        const random = { v: 'random', label: 'random', isPlain: true };
+        const sameAsHost = { v: 'host', label: 'same as host', isPlain: true };
+        opts.carModel = [keepOwn, random, sameAsHost, ...cars];
         // The same list minus the host sentinel for a tournament class (ADR-0042): a class exists to separate drivers.
-        opts.classCar = [{ v: '', label: 'keep own' }, { v: 'random', label: 'random' }, ...cars];
-        opts.aiCar = [{ v: '', label: 'default' }, { v: 'random', label: 'random' },
-            { v: 'host', label: 'same as host' }, ...cars];
+        opts.classCar = [keepOwn, random, ...cars];
+        opts.aiCar = [{ v: '', label: 'default', isPlain: true }, random, sameAsHost, ...cars];
         // Roster rows pick a CONCRETE car (ADR-0047): only the host sentinel plus the installed models.
-        opts.rosterCar = [{ v: 'host', label: "host's car" }, ...cars];
+        opts.rosterCar = [{ v: 'host', label: "host's car", isPlain: true }, ...cars];
     }
 
     // The mode the SELECTED track itself declares (ADR-0013): a closed loop is a circuit, anything else a sprint, a
@@ -189,8 +191,14 @@ export function createPanel(root) {
     }
 
     function rebuildConfigOpts() {
-        panel.opts.carConfig = [{ v: '', label: 'default' },
-            ...panel.data.configs.map(config => ({ v: config.config, label: config.name }))];
+        panel.opts.carConfig = configOptsOf(panel.form.carModel, panel.data.configs, 'default');
+    }
+
+    // The configuration options of one model: the car as it comes, under `stockLabel` and with the model's picture, then
+    // every configuration with its own.
+    function configOptsOf(model, configs, stockLabel) {
+        return [{ v: '', label: stockLabel, picture: modelPicture(model) },
+            ...configs.map(config => ({ v: config.config, label: config.name, picture: config.picture }))];
     }
 
     // The Car list dropdown (ADR-0066): off, then every list the server sent, each naming its mode. A stored name the
@@ -218,6 +226,12 @@ export function createPanel(root) {
     function modelLabel(model) {
         const option = panel.opts.carModel.find(candidate => candidate.v === model);
         return option ? option.label : model;
+    }
+
+    // The picture path of a model from the same list, or undefined: no picture, no car (a sentinel), or no list yet.
+    function modelPicture(model) {
+        const option = panel.opts.carModel.find(candidate => candidate.v === model);
+        return option && option.picture;
     }
 
     function toggle(field) {
@@ -796,8 +810,9 @@ export function createPanel(root) {
     });
 
     Object.assign(panel, {
-        start, labelFor, modelLabel, toggle, pick, isStrip, isDrag, recommendedMode, gridWarning, showRestrictions,
-        prefetchConfigs, holdHint, lapsHint, serverHint, aiParamHint, tip, gridStale, confirmIdle, refresh,
+        start, labelFor, modelLabel, modelPicture, configOptsOf, toggle, pick, isStrip, isDrag, recommendedMode,
+        gridWarning, showRestrictions, prefetchConfigs, holdHint, lapsHint, serverHint, aiParamHint, tip, gridStale,
+        confirmIdle, refresh,
         requestCarLists, editGrid, prepareRace, startRaceGo, canCancel, cancelRace, endRace, close, setDriverNames,
         resetUiLayout, formJson, customRace, trackRoute, trackRouteOpts, trackRouteLabel, pickTrackRoute,
         openTrackEditor, raceRequest, aiSwitch, setAiSwitch,

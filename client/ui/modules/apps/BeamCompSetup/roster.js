@@ -352,7 +352,14 @@ export function createRoster({ panel, hooks }) {
     function rosterConfigOpts(entry) {
         const model = rosterModelOf(entry);
         const configs = (model && model !== 'host' && panel.configsByModel[model]) || [];
-        return [{ v: '', label: 'stock' }, ...configs.map(config => ({ v: config.config, label: config.name }))];
+        return panel.configOptsOf(model, configs, 'stock');
+    }
+
+    // The picture of an entry's own car: its configuration's, or the model's while that one is not known or has none.
+    function rosterCarPicture(entry) {
+        const config = rosterConfigOf(entry);
+        const option = rosterConfigOpts(entry).find(candidate => candidate.v === config);
+        return (option && option.picture) || panel.modelPicture(rosterModelOf(entry));
     }
 
     function rosterConfigLabel(entry) {
@@ -519,7 +526,8 @@ export function createRoster({ panel, hooks }) {
     return markRaw({
         rosterIndexOf, rollAllRoster, liveSettingChanged, settleRestoredLineup, rosterCountTyped, applyRosterCount,
         rosterRollSpec, rosterModelOf, rosterConfigOf, rosterCarLabel, rosterConfigOpts, rosterConfigLabel,
-        rosterNameOpts, toggleRosterEntry, doneRosterEntry, pickRosterName, rerollRosterName, rerollRosterCar,
+        rosterCarPicture, rosterNameOpts, toggleRosterEntry, doneRosterEntry, pickRosterName, rerollRosterName,
+        rerollRosterCar,
         pickRosterCar, pickRosterConfig, rerollRosterConfig, rosterSwatchStyle, pickRosterColor, rerollRosterColor,
     });
 }

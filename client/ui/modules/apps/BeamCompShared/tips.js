@@ -8,6 +8,9 @@
 // Usage: mark the panel's root element with `data-bc-tip-root` and give a control `v-bc-tip="text"`, where text
 // is a string or a function returning one. A function is called when the help is shown, which is what lets a
 // tip report state that changed since the last render (ADR-0049 amendment 2026-08-04).
+//
+// A box that opens inside such a control and must not be covered carries `data-bc-tip-quiet` (the picture tiles,
+// TileGrid.vue): the control shows no help while the box is there.
 
 export const TOOLTIP_KEY = 'apps:beamComp.tooltips';
 
@@ -15,6 +18,7 @@ const SHOW_DELAY = 1200;   // ms of DELIBERATE rest before help appears; crossin
 const GAP = 6;             // px between the control and its tooltip
 const EDGE_PAD = 8;        // px of clearance the tooltip keeps from the panel edge
 const ROOT_SELECTOR = '[data-bc-tip-root]';
+const QUIET_SELECTOR = '[data-bc-tip-quiet]';
 
 // The look both panels gave .bc-tip. Inline, because the box is created here and not by a template, so no
 // scoped style of any app reaches it. pointer-events: none is load-bearing: the layer can never swallow a
@@ -135,7 +139,7 @@ function armTip(element) {
     cancelTip(element);
     state.timer = setTimeout(() => {
         state.timer = null;
-        if (!tooltipsEnabled()) {
+        if (!tooltipsEnabled() || element.querySelector(QUIET_SELECTOR)) {
             return;
         }
         const text = typeof state.text === 'function' ? state.text() : state.text;

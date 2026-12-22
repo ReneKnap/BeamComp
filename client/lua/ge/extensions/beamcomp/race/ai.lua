@@ -3084,6 +3084,12 @@ function M.car_label_parts(token)
     return label, vehicle_config
 end
 
+-- The picture path of a car token (vehiclespecs.car_picture), or nil. Display only.
+function M.car_picture(token)
+    local model, vehicle_config = split_car_token(token)
+    return model and vehiclespecs.car_picture(model, vehicle_config) or nil
+end
+
 -- A human label for a roster car token (ADR-0047): the model's display name plus the config's in-game name
 -- when the token carries one; "host's car" for the host sentinel. Display only -- the opaque token stays
 -- the value everywhere.

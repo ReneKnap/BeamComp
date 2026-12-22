@@ -92,6 +92,9 @@ M.BIG_CAR_MAX_WEIGHT = 3500
 -- visible in-game (the single runtime-verification point for this module). Module-scope, reset on reload.
 local probed = false
 
+-- What the engine names as `preview` when a model or config has no image of its own.
+local ENGINE_PLACEHOLDER = "appDefault"
+
 -- One-shot: log how many installed models the race-car filter drops, so a /cars listing that suddenly
 -- shows ~40 instead of ~122 entries is explainable from the log. Set only on a non-empty raw list, so an
 -- early call made before core_vehicles is ready cannot burn the one-shot on a meaningless "0 of 0".
@@ -336,6 +339,28 @@ function M.model_label(model)
     return type(model) == "string" and model or ""
 end
 
+-- The picture path of a model-info or config-info table ("/vehicles/etk800/default.jpg"), or nil without one.
+-- `preview` is an engine touchpoint (core/vehicles.lua), unverified under BeamMP: where the engine finds no
+-- image it names its own placeholder, which counts as no picture, and an unreadable field is nil too.
+local function picture_path(info)
+    local path = type(info) == "table" and trimmed(info.preview) or nil
+    if path == nil or path:find(ENGINE_PLACEHOLDER, 1, true) then
+        return nil
+    end
+    return path
+end
+
+-- The picture of a car: with `config` that config's own, else the model's, else nil. Display only, like
+-- M.model_label.
+function M.car_picture(model, config)
+    local data = get_model(model)
+    if not data then
+        return nil
+    end
+    local configs = type(data.configs) == "table" and data.configs or {}
+    return picture_path(configs[config or ""]) or picture_path(data.model)
+end
+
 -- The human label of a config-info table -- its in-game Configuration/Name, trimmed, falling back to the
 -- config key when both are missing or blank (so an empty Configuration string never leaks a blank label).
 local function config_label(info, key)
@@ -345,8 +370,9 @@ local function config_label(info, key)
     return key
 end
 
--- Sorted array of one model's configs: {config = key, name = label, power = n|nil, weight = n|nil}. Empty
--- when the model is unknown or has no configs. `name` is the human label when present, else the key.
+-- Sorted array of one model's configs: {config = key, name = label, power = n|nil, weight = n|nil,
+-- picture = path|nil}. Empty when the model is unknown or has no configs. `name` is the human label when
+-- present, else the key.
 function M.list_configs(model)
     local configs = {}
     local data = get_model(model)
@@ -362,6 +388,7 @@ function M.list_configs(model)
                 name = label,
                 power = read_numeric(info, POWER_FIELDS),
                 weight = listed_weight(model, key, info),
+                picture = picture_path(info),
             }
         end
     end

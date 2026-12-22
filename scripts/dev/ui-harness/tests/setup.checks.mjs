@@ -12,8 +12,8 @@ import { angularOriginal } from '../lib/angular.mjs';
 import { SETUP_DATA, STORED_FORM, GRIDS, POOL_NAMES } from './setup.scenarios.mjs';
 
 const APP = 'BeamCompSetup';
-const UI_BUILD = '0.11.0-trackprops-r2/2026-12-22';
-const MOUNT_LINE = `[beamcomp.ui] setup panel: vue app mounted (ui ${UI_BUILD}, shared vuebase-r1 from /ui/modules/apps/BeamCompShared)`;
+const UI_BUILD = '0.11.0-props-pictures-r1/2026-12-22';
+const MOUNT_LINE = `[beamcomp.ui] setup panel: vue app mounted (ui ${UI_BUILD}, shared vuebase-r2 from /ui/modules/apps/BeamCompShared)`;
 const GUARD_LINE = "[beamcomp.ui] setup panel: fields pause the game keys through the game's vBngTextInput directive";
 
 // What the panel writes to the CEF console (consoleReporter) while `run` runs.
@@ -166,9 +166,27 @@ const ADDED_RULES = [
     ['.bc-dd-opt.bc-dd-off', 'color: #777;cursor: default'],
     ['.bc-dd-opt.bc-dd-off:hover', 'background: none'],
     ['.bc-route-verdict', 'font-size: 12px;color: #9aa3ad;margin: -2px 0 4px 0'],
+    ['.bc-row:has(> .bc-pick)', 'position: relative'],
+    ['.bc-pick', 'position: static'],
+    ['.bc-pick > .bc-dd-head', 'position: relative;display: flex;align-items: center'],
+    ['.bc-pick-box', 'position: absolute;left: 0;right: 0;top: 100%;z-index: 50;margin-top: 2px;box-shadow: 0 4px 10px rgba(0,0,0,0.5)'],
+    ['.bc-pic', 'flex: 0 0 auto;width: 48px;height: 27px;margin-right: 6px;object-fit: cover;border-radius: 2px;vertical-align: middle'],
+    ['.bc-row > span.bc-roster-carshown:has(> .bc-pic)', 'white-space: normal'],
 ];
 
-// The panel's ONE sheet is the Angular sheet, rule for rule and in the same order: every selector the original had,
+// The one other sheet, the shared tile grid's, reaches only its own elements: every rule names a tile class and carries
+// the grid's scope, which is not the panel's.
+function assertTileSheetStaysOut(css) {
+    const [, scope] = css.match(/\.bc-tiles\[(data-v-[a-z0-9-]+)\]/);
+    assert.ok(!css.includes('.bc-setup'), 'the tile sheet names nothing of the panel');
+    for (const [selector] of cssRules(css)) {
+        for (const part of selector.split(',')) {
+            assert.ok(part.trim().startsWith('.bc-tile') && part.includes(`[${scope}]`), `"${part.trim()}" is scoped to the tiles`);
+        }
+    }
+}
+
+// The panel's own sheet is the Angular sheet, rule for rule and in the same order: every selector the original had,
 // each declaration block word for word. Three changes, all checked: the root's user-select: none, no .bc-tip rule
 // (the tooltip box is styled by BeamCompShared/tips.js), and the rules added after the port at the end (ADDED_RULES).
 export async function assertStylesheetVerbatim({ vfs } = {}) {
@@ -177,8 +195,11 @@ export async function assertStylesheetVerbatim({ vfs } = {}) {
     // Only the sheets this mount added: every mount runs a fresh runtime, and the earlier ones' sheets stay in the head.
     const earlier = document.head.querySelectorAll('style').length;
     const app = await mountPanel({ vfs });
-    const compiled = [...document.head.querySelectorAll('style')].slice(earlier).map(style => style.textContent).join('\n');
+    const sheets = [...document.head.querySelectorAll('style')].slice(earlier).map(style => style.textContent);
     await app.unmount();
+    const [tiles, ...others] = sheets;
+    assertTileSheetStaysOut(tiles);
+    const compiled = others.join('\n');
     const scope = compiled.match(/\.bc-setup\[(data-v-[a-z0-9-]+)\]/)[1];
     const suffix = scope.replace('data-v-', '-');
     const ported = cssRules(compiled)

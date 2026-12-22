@@ -10,8 +10,8 @@ import { createVfs, REPO_DIR } from '../lib/vfs.mjs';
 import { mountVueApp } from '../lib/vue.mjs';
 import { APP, BARRIER, BINDINGS, idleState, partList, partsState, trackList, trackState } from './track.fixtures.mjs';
 
-export const UI_BUILD = '0.11.0-trackprops-r2/2026-12-22';
-export const MOUNT_LINE = `[beamcomp.ui] track editor: vue app mounted (ui ${UI_BUILD}, shared vuebase-r1 from /ui/modules/apps/BeamCompShared)`;
+export const UI_BUILD = '0.11.0-props-pictures-r1/2026-12-22';
+export const MOUNT_LINE = `[beamcomp.ui] track editor: vue app mounted (ui ${UI_BUILD}, shared vuebase-r2 from /ui/modules/apps/BeamCompShared)`;
 export const GUARD_LINE = "[beamcomp.ui] track editor: fields pause the game keys through the game's vBngTextInput directive";
 
 // What a mount asks for: GE's session and list, and the engine's key bindings.

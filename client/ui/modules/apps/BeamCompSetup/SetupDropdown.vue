@@ -14,7 +14,7 @@
                     <div><FitText>{{ option.label }}</FitText></div>
                     <div v-if="option.detail" class="bc-race-facts">{{ option.detail }}</div>
                 </template>
-                <FitText v-else>{{ optionLabel ? optionLabel(option) : option.label }}</FitText>
+                <FitText v-else>{{ option.label }}</FitText>
             </div>
         </div>
     </div>
@@ -29,6 +29,8 @@
 // amendment for the setup panel. `hasDetails` is the race list, whose options carry GE's gray facts line under the
 // name; the fit sits on the name only, so the facts line never shrinks or scrolls with it. An option marked `disabled`
 // is shown grey and cannot be picked (the AI route's driven line on a track without one, ADR-0069).
+//
+// A car or its configuration is picked with PicturePicker.vue instead, which opens as picture tiles.
 import { computed } from 'vue';
 import { vBcTip } from '../BeamCompShared/tips.js';
 import { usePanel } from './panel.js';
@@ -39,7 +41,6 @@ const props = defineProps({
     label: { type: [String, Number], default: '' },
     options: { type: Array, default: () => [] },
     selected: { type: null, default: undefined },
-    optionLabel: { type: Function, default: null },
     hasDetails: Boolean,
     headTip: { type: Function, default: null },
 });

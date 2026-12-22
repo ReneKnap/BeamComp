@@ -286,7 +286,7 @@ local DASH_REFRESH_SETTLE = 0.75
 -- beammp-client-mod-cache-stale). Bump when shipping a client-visible fix that needs an in-game re-test.
 -- A release build carries its version; a test build between releases appends what it adds
 -- (0.11.0-<item>-r1), so the log names the build being tested.
-local BUILD_MARKER = "0.11.0-trackprops-r2/2026-12-22"
+local BUILD_MARKER = "0.11.0-props-pictures-r1/2026-12-22"
 
 -- Speed (m/s) at or below which a car counts as STOPPED. One number, deliberately shared by the only two
 -- questions in this mod that ask it, so the two can never drift apart (user decision 2026-09-03, "dann ist
@@ -5998,10 +5998,11 @@ end
 
 -- The preview the panel draws for a lineup: payload {token, entries = [{name, car}], ai, policy}, the same
 -- slices a roll sends. Returns {token, entries} with ONE item per driver whose own car is over the limit:
--- {name, origin, car, carLabel, typeLabel, originLabel, breaks = [axis], unmet?}. `car` is what he races
--- (the own car again when nothing installed fits, `unmet`), `breaks` names the bounds his own car breaks
--- ("maxhp", "maxpwr", "minkg", "maxkg"). A driver whose car fits is not listed, so an empty list means the
--- whole lineup races its own cars. Silent: the panel asks on every change, the log line belongs to Confirm.
+-- {name, origin, car, carLabel, typeLabel, originLabel, picture?, breaks = [axis], unmet?}. `car` is what he
+-- races (the own car again when nothing installed fits, `unmet`), `picture` its picture path, `breaks` names
+-- the bounds his own car breaks ("maxhp", "maxpwr", "minkg", "maxkg"). A driver whose car fits is not
+-- listed, so an empty list means the whole lineup races its own cars. Silent: the panel asks on every
+-- change, the log line belongs to Confirm.
 function setup.limit_preview(request)
     local lineup = {}
     for index, entry in ipairs(type(request.entries) == "table" and request.entries or {}) do
@@ -6026,6 +6027,7 @@ function setup.limit_preview(request)
                 carLabel = model_label,
                 typeLabel = config_label or "stock",
                 originLabel = ai.car_label(result.origin),
+                picture = ai.car_picture(result.car),
                 breaks = axes,
                 unmet = result.unmet,
             }

@@ -17,7 +17,7 @@
              the restrictions do not allow his own, and a third line then names his own. -->
         <div v-if="!entry._open" class="bc-row">
             <span v-bc-tip="() => panel.tip('rosterCarShown')">Car</span>
-            <span v-bc-tip="() => panel.tip('rosterCarShown')" class="bc-roster-carshown">{{ limit.raceCarLabel(entry) }} <span class="bc-swatch bc-swatch-inline" :style="roster.rosterSwatchStyle(entry.color)"></span></span>
+            <span v-bc-tip="() => panel.tip('rosterCarShown')" class="bc-roster-carshown"><TilePicture class="bc-pic" :src="limit.raceCarPicture(entry)" />{{ limit.raceCarLabel(entry) }} <span class="bc-swatch bc-swatch-inline" :style="roster.rosterSwatchStyle(entry.color)"></span></span>
             <button v-bc-tip="() => panel.tip('rosterChange')" type="button" class="bc-preset" @click="roster.toggleRosterEntry(entry)">Change…</button>
         </div>
         <div v-if="!entry._open && hasConfigs" class="bc-row">
@@ -37,7 +37,7 @@
         <div v-if="entry._open">
             <div class="bc-row">
                 <span v-bc-tip="() => panel.tip('rosterCar')">Car</span>
-                <SetupDropdown
+                <PicturePicker
                     v-bc-tip="() => panel.tip('rosterCar')"
                     :name="`rosterCar${slot}`"
                     :label="roster.rosterCarLabel(entry)"
@@ -49,7 +49,7 @@
             </div>
             <div v-if="hasConfigs" class="bc-row">
                 <span v-bc-tip="() => panel.tip('rosterConfig')">Type</span>
-                <SetupDropdown
+                <PicturePicker
                     v-bc-tip="() => panel.tip('rosterConfig')"
                     :name="`rosterCfg${slot}`"
                     :label="roster.rosterConfigLabel(entry)"
@@ -92,8 +92,10 @@
 // One driver of the AI lineup: his name, the car he races, and (opened with Change…) his own car, its type and his
 // color. Every slot number and GE call asks rosterIndexOf, so the slot never depends on how the list is drawn.
 import { computed } from 'vue';
+import TilePicture from '../BeamCompShared/TilePicture.vue';
 import { vBcTip } from '../BeamCompShared/tips.js';
 import { usePanel } from './panel.js';
+import PicturePicker from './PicturePicker.vue';
 import SetupDropdown from './SetupDropdown.vue';
 
 const props = defineProps({

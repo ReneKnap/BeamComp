@@ -9,8 +9,8 @@ import { mountVueApp } from '../lib/vue.mjs';
 import { gridData, gridList, gridState } from './grid.fixtures.mjs';
 import { APP, find, pointer } from './grid.scenarios.mjs';
 
-export const UI_BUILD = '0.11.0-trackprops-r2/2026-12-22';
-export const MOUNT_LINE = `[beamcomp.ui] grid editor: vue app mounted (ui ${UI_BUILD}, shared vuebase-r1 from /ui/modules/apps/BeamCompShared)`;
+export const UI_BUILD = '0.11.0-props-pictures-r1/2026-12-22';
+export const MOUNT_LINE = `[beamcomp.ui] grid editor: vue app mounted (ui ${UI_BUILD}, shared vuebase-r2 from /ui/modules/apps/BeamCompShared)`;
 
 // Mount with the CEF console captured: consoleReporter writes there, and BeamNG copies it into beamng.log.
 export async function mountCapturingConsole({ world = createWorld(), timers, vfs = createVfs() } = {}) {

@@ -81,6 +81,7 @@ export function createLimitPreview({ panel, hooks }) {
                     carLabel: entry.carLabel,
                     typeLabel: entry.typeLabel,
                     originLabel: entry.originLabel,
+                    picture: entry.picture,
                     breaks: asArray(entry.breaks),
                     unmet: !!entry.unmet,
                 };
@@ -130,6 +131,12 @@ export function createLimitPreview({ panel, hooks }) {
     function raceTypeLabel(entry) {
         const record = swapOf(entry);
         return record ? record.typeLabel : panel.roster.rosterConfigLabel(entry);
+    }
+
+    // The picture beside raceCarLabel, or undefined.
+    function raceCarPicture(entry) {
+        const record = swapOf(entry);
+        return record ? record.picture : panel.roster.rosterCarPicture(entry);
     }
 
     function ownCarText(entry) {
@@ -204,6 +211,7 @@ export function createLimitPreview({ panel, hooks }) {
     }
 
     return {
-        limitOf, limitSwapped, raceCarLabel, raceTypeLabel, ownCarText, raceCarText, noFitText, note, aiCarRestriction,
+        limitOf, limitSwapped, raceCarLabel, raceTypeLabel, raceCarPicture, ownCarText, raceCarText, noFitText, note,
+        aiCarRestriction,
     };
 }

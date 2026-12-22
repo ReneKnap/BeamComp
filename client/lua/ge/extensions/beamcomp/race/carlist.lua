@@ -16,6 +16,11 @@ local optsort = require("beamcomp/race/optsort")
 -- Models packed per line so a stock install's ~40 models do not flood chat one-per-line.
 local MODELS_PER_LINE = 8
 
+local LOG_TAG = "beamcomp.carlist"
+
+-- One-shot for log_pictures, reset on reload.
+local pictures_logged = false
+
 -- Chat lines listing every RACE CAR, packed MODELS_PER_LINE to a line.
 --
 -- Reads vehiclespecs.list_car_models -- the mod's one vehicle list (ADR-0032 amendment 2026-08-09), the
@@ -82,12 +87,30 @@ function M.build(model)
     return list_all_models()
 end
 
+-- One line per session on how many cars have a picture. None at all means the engine renamed the field, and
+-- the panel's tiles show names only.
+local function log_pictures(models)
+    if pictures_logged or #models == 0 then
+        return
+    end
+    pictures_logged = true
+    local with_picture = 0
+    for _, entry in ipairs(models) do
+        if entry.picture then
+            with_picture = with_picture + 1
+        end
+    end
+    log(with_picture > 0 and "I" or "W", LOG_TAG, string.format("car pictures: %d of %d cars have one",
+        with_picture, #models))
+end
+
 -- Structured vehicle options for the settings UI (ADR-0037), returned as data instead of chat lines. A
--- model lists that model's configs ({config, name} pairs for the car= dropdown -- power/weight are dropped
--- here, the panel only needs to pick); nil/empty lists the race cars as {model, label} pairs (props,
+-- model lists that model's configs ({config, name, picture?} for the car= picker -- power/weight are dropped
+-- here, the panel only needs to pick); nil/empty lists the race cars as {model, label, picture?} (props,
 -- trailers, traffic fillers and debug rigs excluded, so a car= can't pick a cone or a "Simplified Traffic
 -- Vehicles"). `model` is the selection key, `label` the human display name (e.g. "Ibishu Pessima") the
--- dropdown shows; a config's key is likewise the selection value and its `name` the in-game label.
+-- dropdown shows; a config's key is likewise the selection value and its `name` the in-game label. `picture`
+-- is the path of the picture on the tile, absent when there is none.
 -- Configs are probed lazily per selected model since an all-models probe is heavy.
 --
 -- Both lists are ordered by the DISPLAYED text (optsort.by_display), not by the key the vehiclespecs
@@ -99,14 +122,19 @@ function M.options(model)
     if type(model) == "string" and model ~= "" then
         local configs = {}
         for _, entry in ipairs(vehiclespecs.list_configs(model)) do
-            configs[#configs + 1] = {config = entry.config, name = entry.name}
+            configs[#configs + 1] = {config = entry.config, name = entry.name, picture = entry.picture}
         end
         return {configs = optsort.by_display(configs, "name", "config")}
     end
     local models = {}
     for _, key in ipairs(vehiclespecs.list_car_models()) do
-        models[#models + 1] = {model = key, label = vehiclespecs.model_label(key)}
+        models[#models + 1] = {
+            model = key,
+            label = vehiclespecs.model_label(key),
+            picture = vehiclespecs.car_picture(key),
+        }
     end
+    log_pictures(models)
     return {models = optsort.by_display(models, "label", "model")}
 end
 
