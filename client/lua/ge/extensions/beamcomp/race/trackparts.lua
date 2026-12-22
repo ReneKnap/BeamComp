@@ -7,17 +7,25 @@
 -- A track's `parts` are {shapes = {...}, items = {...}}. A shape is {f = path, b = {min x, y, z, max x, y, z}, v = 1?}:
 -- the file, its box measured in the editor, and v when the shape has no collision mesh of its own. An item carries its
 -- kind `k` and the index `i` of its shape:
---   * a single part {k = "s", i, x, y, z, h, u?}: the bottom centre of its box on the ground, the heading, the height
---     above the ground;
---   * a row {k = "r", i, a = {x, y, z}, b = {x, y, z}, n, g?, u?}: its two ends on the ground, the number of pieces and
---     how far the ground at each of the n - 1 joints lies above the straight line from a to b (left out when nowhere).
--- An item of any other kind is skipped with a log line and kept as it is when the track is saved again.
+--   * a single part {k = "s", i, x, y, z, h, u?, t?, s?, p?, r?}: its spot on the ground (the bottom centre of its box),
+--     the heading, the height above the ground; t = 1 when it follows the ground's slope, s = {gx, gy} how much the ground
+--     rises towards +X and +Y; p and r the tilt set by hand, forward and sideways;
+--   * a row {k = "r", i, a = {x, y, z}, b = {x, y, z}, n, g?, u?, t?, s?}: its two ends on the ground, the number of pieces
+--     and how far the ground at each of the n - 1 joints lies above the straight line from a to b (left out when nowhere);
+--     t as above, s one number per piece, how much the ground rises to the right of the way from a to b.
+-- An item of any other kind is skipped with a log line and kept as it is when the track is saved again. A part without
+-- t, p and r stands upright, a row's pieces are level across: every track saved before these fields came.
 --
--- Every number is an integer: centimetres, and tenths of a degree for the heading (0 = +Y, 90 = +X). So a record has the
--- same size on every machine, and M.expand gives every client the same pieces without reading the ground again.
+-- Every number is an integer: centimetres, tenths of a degree for the heading (0 = +Y, 90 = +X) and the tilts,
+-- thousandths for a slope (rise per run). So a record has the same size on every machine, and M.expand gives every client
+-- the same pieces without reading the ground again: the slope is measured in the editor (M.measured) and stored.
+-- "Forward" and "sideways" go by the shape's long side: forward lowers one end of it, sideways rolls the shape over it.
 -- Items and shapes are never changed in place: an edit makes a new item, so an undo step can share the old ones.
 
 local M = {}
+
+local partslope = require("beamcomp/race/partslope")
+local placement = require("beamcomp/race/placement")
 
 M.SINGLE = "s"
 M.ROW = "r"
@@ -72,6 +80,11 @@ local function are_numbers(list, count)
         end
     end
     return true
+end
+
+-- An optional number of an item: 0 when it is left out or no number.
+function M.optional(item, field)
+    return is_number(item[field]) and item[field] or 0
 end
 
 -- ===== shapes ===================================================================================================
@@ -133,7 +146,7 @@ end
 -- ===== the pieces of one item ===================================================================================
 
 -- A piece whose box stands with its bottom centre at `base` (metres), `lift` cm above the ground, along the unit axes
--- x, y and z.
+-- x, y and z. `up` is the upright of the ground it stands on, its own z axis unless it is tilted by hand.
 local function piece_at(shape, base, lift, x, y, z)
     local box = shape.b
     local center_x, center_y, bottom = (box[1] + box[4]) / 200, (box[2] + box[5]) / 200, box[3] / 100
@@ -149,6 +162,7 @@ local function piece_at(shape, base, lift, x, y, z)
         x = x,
         y = y,
         z = z,
+        up = z,
         box = box,
     }
 end
@@ -159,13 +173,92 @@ local function heading_axes(heading)
     return {x = cos, y = -sin, z = 0}, {x = sin, y = cos, z = 0}, {x = 0, y = 0, z = 1}
 end
 
+local function cross(a, b)
+    return {x = a.y * b.z - a.z * b.y, y = a.z * b.x - a.x * b.z, z = a.x * b.y - a.y * b.x}
+end
+
+local function unit(v)
+    local length = math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+    return {x = v.x / length, y = v.y / length, z = v.z / length}
+end
+
+-- a * share_a + b * share_b
+local function blend(a, share_a, b, share_b)
+    return {x = a.x * share_a + b.x * share_b, y = a.y * share_a + b.y * share_b, z = a.z * share_a + b.z * share_b}
+end
+
+-- The axes of a shape whose long side points along `along` and whose top faces `up`, two unit vectors at a right angle.
+local function axes_along(shape, along, up)
+    if M.long_side(shape) == "x" then
+        return along, cross(up, along), up
+    end
+    return cross(along, up), along, up
+end
+
+-- Where the long side points on the map when the part has this heading (degrees).
+local function long_direction(shape, heading)
+    local x, y = heading_axes(heading)
+    return M.long_side(shape) == "x" and x or y
+end
+
+-- Whether an item follows the ground's slope.
+function M.follows_slope(item)
+    return item.t == 1
+end
+
+-- The ground's upright under a single part, from its stored slope, or nil when it stands upright.
+local function slope_upright(item)
+    if not M.follows_slope(item) or not are_numbers(item.s, 2) then
+        return nil
+    end
+    return unit({x = -item.s[1] / 1000, y = -item.s[2] / 1000, z = 1})
+end
+
+-- How far a box reaches from its centre against the direction `up`, in metres: half its height when it stands straight.
+local function support(shape, x, y, z, up)
+    local along_x, along_y, height = sizes(shape)
+    local function share(axis, side)
+        return math.abs(axis.x * up.x + axis.y * up.y + axis.z * up.z) * side / 200
+    end
+    return share(x, along_x) + share(y, along_y) + share(z, height)
+end
+
+-- The piece of a part tilted by hand by `forward` and `sideways` degrees on the ground with the upright `up`: turned about
+-- the centre of its box, the centre over the spot, the lowest corner on the ground.
+local function tilted_piece(shape, base, lift, along, up, forward, sideways)
+    local pitch, roll = math.rad(forward), math.rad(sideways)
+    local right = cross(along, up)
+    local nose = blend(along, math.cos(pitch), up, -math.sin(pitch))
+    local top = blend(up, math.cos(pitch), along, math.sin(pitch))
+    local x, y, z = axes_along(shape, nose, blend(top, math.cos(roll), right, math.sin(roll)))
+    local _, _, height = sizes(shape)
+    local center = blend(base, 1, up, support(shape, x, y, z, up))
+    local piece = piece_at(shape, blend(center, 1, z, -height / 200), lift, x, y, z)
+    piece.base, piece.up = base, up
+    return piece
+end
+
 local function single_pieces(item, shape)
     if not (is_number(item.x) and is_number(item.y) and is_number(item.z) and is_number(item.h)) then
         return nil
     end
-    local lift = is_number(item.u) and item.u or 0
-    local x, y, z = heading_axes(item.h / 10)
-    return {piece_at(shape, {x = item.x / 100, y = item.y / 100, z = (item.z + lift) / 100}, lift, x, y, z)}
+    local lift = M.optional(item, "u")
+    local base = {x = item.x / 100, y = item.y / 100, z = (item.z + lift) / 100}
+    local forward, sideways = M.optional(item, "p"), M.optional(item, "r")
+    local up = slope_upright(item)
+    if not up and forward == 0 and sideways == 0 then
+        return {piece_at(shape, base, lift, heading_axes(item.h / 10))}
+    end
+    local along = long_direction(shape, item.h / 10)
+    if up then
+        along = placement.plane_axis(along, up)
+    else
+        up = {x = 0, y = 0, z = 1}
+    end
+    if forward == 0 and sideways == 0 then
+        return {piece_at(shape, base, lift, axes_along(shape, along, up))}
+    end
+    return {tilted_piece(shape, base, lift, along, up, forward / 10, sideways / 10)}
 end
 
 local function is_row(item)
@@ -194,14 +287,19 @@ local function chord(from, to)
     return dx, dy, dz, math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 
--- The axes of a piece that spans `from`..`to` with its long side: pitched along the row, level across it.
-local function row_axes(shape, from, to)
+-- The axes of a piece that spans `from`..`to` with its long side: pitched along the row, and across it rising to the right
+-- by `lean` thousandths.
+local function row_axes(shape, from, to, lean)
     local dx, dy, dz, length = chord(from, to)
     local flat = math.sqrt(dx * dx + dy * dy)
     if flat < 1e-6 then
         return heading_axes(0)
     end
     local along = {x = dx / length, y = dy / length, z = dz / length}
+    if lean ~= 0 then
+        local right = {x = dy / flat, y = -dx / flat, z = lean / 1000}
+        return axes_along(shape, along, unit(cross(right, along)))
+    end
     local x, y
     if M.long_side(shape) == "x" then
         x, y = along, {x = -dy / flat, y = dx / flat, z = 0}
@@ -215,14 +313,15 @@ local function row_pieces(item, shape, room)
     if not is_row(item) then
         return nil
     end
-    local lift = is_number(item.u) and item.u or 0
+    local lift = M.optional(item, "u")
     local count = math.min(item.n, room)
     local points = joints(item.a, item.b, item.n, item.g, count)
+    local leans = M.follows_slope(item) and are_numbers(item.s, item.n) and item.s or nil
     local pieces = {}
     for i = 1, count do
         local from, to = points[i], points[i + 1]
         local base = {x = (from.x + to.x) / 200, y = (from.y + to.y) / 200, z = ((from.z + to.z) / 2 + lift) / 100}
-        pieces[i] = piece_at(shape, base, lift, row_axes(shape, from, to))
+        pieces[i] = piece_at(shape, base, lift, row_axes(shape, from, to, leans and leans[i] or 0))
     end
     return pieces
 end
@@ -360,9 +459,19 @@ function M.stored_heading(degrees)
     return round((degrees % 360) * 10) % 3600
 end
 
+-- A tilt in degrees as an item stores it, -1799..1800 tenths, or nil for none.
+function M.stored_tilt(degrees)
+    local tenths = round((degrees % 360) * 10) % 3600
+    if tenths > 1800 then
+        tenths = tenths - 3600
+    end
+    return tenths ~= 0 and tenths or nil
+end
+
+-- A new part follows the ground's slope; M.measured finds it.
 function M.new_single(shape_index, point, heading)
     return {k = M.SINGLE, i = shape_index, x = to_cm(point.x), y = to_cm(point.y), z = to_cm(point.z),
-        h = M.stored_heading(heading)}
+        h = M.stored_heading(heading), t = 1}
 end
 
 -- The ground under the joints of a row of `count` pieces, as deviations from the straight line (centimetres), or nil when
@@ -448,7 +557,7 @@ end
 local function filled(row, shape, a, b, ground)
     local count, deviations = M.fill(shape, a, b, ground)
     local item = M.with(row, {a = a, b = b, n = count})
-    item.g = deviations
+    item.g, item.s = deviations, nil
     return item
 end
 
@@ -457,7 +566,7 @@ local function stored_point(point)
 end
 
 function M.new_row(shape_index, shape, from, to, ground)
-    return filled({k = M.ROW, i = shape_index}, shape, stored_point(from), stored_point(to), ground)
+    return filled({k = M.ROW, i = shape_index, t = 1}, shape, stored_point(from), stored_point(to), ground)
 end
 
 -- The row with its end `side` ("a" or "b") at `point`.
@@ -515,6 +624,79 @@ function M.turn_row(row, shape, heading, ground)
     end
     return filled(row, shape, end_at(middle_x - half_x, middle_y - half_y, row.a[3]),
         end_at(middle_x + half_x, middle_y + half_y, row.b[3]), ground)
+end
+
+-- The slope under a single part's box at its heading, as the item stores it, or nil for none.
+local function single_slope(item, shape, surface)
+    local along_x, along_y = sizes(shape)
+    local long, wide = math.max(along_x, along_y), math.min(along_x, along_y)
+    local gx, gy = partslope.under_box(M.anchor(item), long_direction(shape, item.h / 10), long / 200, wide / 200, surface)
+    if not gx then
+        return nil
+    end
+    local slope = {partslope.stored(gx), partslope.stored(gy)}
+    return (slope[1] ~= 0 or slope[2] ~= 0) and slope or nil
+end
+
+-- The slope across every piece of a row, as the item stores it, or nil for none.
+local function row_slope(item, shape, surface)
+    local _, length = M.row_line(item)
+    if item.n > M.MAX_PIECES or length <= 0 then
+        return nil
+    end
+    local points, middles = joints(item.a, item.b, item.n, item.g), {}
+    for i = 1, item.n do
+        local from, to = points[i], points[i + 1]
+        middles[i] = {x = (from.x + to.x) / 200, y = (from.y + to.y) / 200, z = (from.z + to.z) / 200}
+    end
+    local right = {x = (item.b[2] - item.a[2]) / 100 / length, y = (item.a[1] - item.b[1]) / 100 / length}
+    local along_x, along_y = sizes(shape)
+    local slope, any = {}, false
+    for i, value in ipairs(partslope.across_row(middles, right, math.min(along_x, along_y) / 200, surface)) do
+        slope[i] = partslope.stored(value)
+        any = any or slope[i] ~= 0
+    end
+    return any and slope or nil
+end
+
+-- `item` with the slope of the ground where it stands now, or without one when it does not follow it. Every edit that
+-- moves or turns a part, or switches this on, ends here. `surface` is the ground under it (race/partslope.lua).
+function M.measured(item, shape, surface)
+    local result = M.with(item, {})
+    result.s = nil
+    if surface and M.follows_slope(item) then
+        result.s = (item.k == M.ROW and row_slope or single_slope)(item, shape, surface)
+    end
+    return result
+end
+
+-- `item` with the switch for the ground's slope on or off.
+function M.set_follows_slope(item, on, shape, surface)
+    local result = M.with(item, {})
+    result.t = on and 1 or nil
+    return M.measured(result, shape, surface)
+end
+
+-- How an item leans, for the log: whether it follows the slope and how steep that is, and the tilt set by hand.
+function M.describe_tilt(item)
+    local steepest = 0
+    if item.k == M.SINGLE then
+        steepest = are_numbers(item.s, 2) and math.sqrt(item.s[1] ^ 2 + item.s[2] ^ 2) or 0
+    elseif are_numbers(item.s, item.n) then
+        for _, lean in ipairs(item.s) do
+            steepest = math.max(steepest, math.abs(lean))
+        end
+    end
+    local text = "slope off"
+    if M.follows_slope(item) then
+        text = string.format(item.k == M.ROW and "leans up to %.1f deg" or "on a slope of %.1f deg",
+            math.deg(math.atan(steepest / 1000)))
+    end
+    local forward, sideways = M.optional(item, "p"), M.optional(item, "r")
+    if forward ~= 0 or sideways ~= 0 then
+        text = string.format("%s, tilted %.1f forward and %.1f sideways", text, forward / 10, sideways / 10)
+    end
+    return text
 end
 
 -- The end of a row other than `except` (an item index) closest to `point` within SNAP_DISTANCE, or nil.
