@@ -3,7 +3,7 @@
         <div class="bc-section-title">Vehicles</div>
         <div v-bc-tip="() => panel.tip('carModel')" class="bc-row">
             <span>Car (all)</span>
-            <SetupDropdown
+            <PicturePicker
                 name="carModel"
                 :label="panel.labelFor('carModel')"
                 :options="panel.opts.carModel"
@@ -15,7 +15,7 @@
              own car read at the pre-flight verdict. -->
         <div v-if="hasConfig" v-bc-tip="() => panel.tip('carConfig')" class="bc-row">
             <span>Config</span>
-            <SetupDropdown
+            <PicturePicker
                 name="carConfig"
                 :label="panel.labelFor('carConfig')"
                 :options="panel.opts.carConfig"
@@ -73,6 +73,7 @@ import { vBcTip } from '../BeamCompShared/tips.js';
 import { usePanel } from './panel.js';
 import GridRow from './GridRow.vue';
 import NumberField from './NumberField.vue';
+import PicturePicker from './PicturePicker.vue';
 import SetupDropdown from './SetupDropdown.vue';
 import StartOrderRows from './StartOrderRows.vue';
 

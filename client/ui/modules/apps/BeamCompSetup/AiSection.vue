@@ -45,11 +45,10 @@
             <!-- "default" resolves to whatever Car (all) forces, so the head and the open option name it. -->
             <div v-bc-tip="() => panel.tip('aiCar')" class="bc-row">
                 <span>AI car</span>
-                <SetupDropdown
+                <PicturePicker
                     name="aiCar"
                     :label="aiCarHeadLabel()"
-                    :options="panel.opts.aiCar"
-                    :option-label="option => aiCarLabel(option.v, option.label)"
+                    :options="aiCarOptions"
                     :selected="form.aiCar"
                     @pick="value => panel.pick('aiCar', value)"
                 />
@@ -78,7 +77,7 @@
 // The AI opponents (ADR-0036, ADR-0047): how many, how good, what they drive, and the lineup of named drivers. The
 // vehicle-restriction preview lives here, not inside the lineup, so it outlives an unticked box like the lineup's
 // open state does.
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { vBcTip } from '../BeamCompShared/tips.js';
 import { buildRosterPolicy, num } from './form.js';
 import { createLimitPreview } from './aiLimit.js';
@@ -87,6 +86,7 @@ import { usePanel, useSetupHooks } from './panel.js';
 import AiAdvanced from './AiAdvanced.vue';
 import AiLineup from './AiLineup.vue';
 import NumberField from './NumberField.vue';
+import PicturePicker from './PicturePicker.vue';
 import SetupDropdown from './SetupDropdown.vue';
 
 const { panel, form } = usePanel();
@@ -104,6 +104,11 @@ function aiCarLabel(value, label) {
     }
     return `${label} (${panel.labelFor('carModel')})`;
 }
+
+// The picture is for the closed row: "default" itself is a text choice above the tiles, like the other non-cars.
+const aiCarOptions = computed(() => panel.opts.aiCar.map(option => (option.v === ''
+    ? { ...option, label: aiCarLabel(option.v, option.label), picture: panel.modelPicture(form.value.carModel) }
+    : option)));
 
 // The head names the car the AI race, so an AI car the restrictions swap says so.
 function aiCarHeadLabel() {

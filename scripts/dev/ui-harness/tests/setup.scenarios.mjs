@@ -63,6 +63,27 @@ export function withoutRetiredKeys(line) {
         .replace(new RegExp(`,${retiredEntry(key)}`, 'g'), ''), line);
 }
 
+// The pickers of a car or its configuration open as picture tiles since feature setup-car-pictures (ADR-0068 amendment
+// 2026-12-22): PicturePicker.vue in place of the dropdown, in seven places. Values, names, order, the marked choice and
+// every GE call stay the original's, so an open tile box is read back as the list it replaced and all of that is still
+// compared. What only the tiles have (pictures, the search, the text choices above them) is held on the port by
+// setup.pictures.test.mjs, which also tests this reading.
+const PICKER_CLASS = 'bc-pick';
+const TILE_SELECTOR = '.bc-tile, .bc-tile-plain';
+
+// The states the original's list has for one element of an open tile box: the box is the list, a tile is an option with
+// its fitted label, the rest has no counterpart.
+function tileStates(element) {
+    if (element.matches('.bc-tiles')) {
+        return ['div.bc-dd-list'];
+    }
+    if (element.matches(TILE_SELECTOR)) {
+        const chosen = element.classList.contains('sel') ? '.sel' : '';
+        return [`div.bc-dd-opt${chosen}`, 'span.bc-fit-clip', 'span.bc-fit-text'];
+    }
+    return [];
+}
+
 // The label of the row an element is or sits in: the text of the row's own span, '' outside a row.
 function rowLabelOf(element) {
     const row = element.closest('.bc-row');
@@ -213,7 +234,8 @@ export async function pickOption(driver, optionText) {
         const name = option.querySelector('.bc-fit-text');
         return name && textOf(name) === optionText;
     });
-    await clickOn(driver, only(options, `option "${optionText}"`));
+    const tiles = visible(driver, TILE_SELECTOR).filter(tile => textOf(tile) === optionText);
+    await clickOn(driver, only([...options, ...tiles], `option "${optionText}"`));
 }
 
 export async function choose(driver, label, optionText, index = 0) {
@@ -266,7 +288,7 @@ export function stubRandom(driver, values) {
 const INPUT_ATTRIBUTES = ['type', 'min', 'max', 'step', 'placeholder'];
 
 function elementState(element) {
-    const classes = [...element.classList].filter(name => !name.startsWith('ng-')).sort();
+    const classes = [...element.classList].filter(name => !name.startsWith('ng-') && name !== PICKER_CLASS).sort();
     let state = element.tagName.toLowerCase() + classes.map(name => `.${name}`).join('');
     if (element.tagName === 'INPUT') {
         for (const attribute of INPUT_ATTRIBUTES) {
@@ -292,7 +314,7 @@ export function snapshot(driver, { keepAdded = false } = {}) {
     }
     return [root, ...root.querySelectorAll('*')]
         .filter(element => !isHidden(element, driver.host) && (keepAdded || !isAddedAfterPort(element)))
-        .map(elementState);
+        .flatMap(element => (element.closest('.bc-tiles') ? tileStates(element) : [elementState(element)]));
 }
 
 // The visible texts without the captions of the rows added after the port.

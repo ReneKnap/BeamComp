@@ -89,7 +89,8 @@ the in-game test.
 ## Traps
 
 - **jsdom has no layout.** Every size is 0. Stub sizes on the elements a function measures (see
-  `tests/tips.test.mjs`) or measure in a real Chrome.
+  `tests/tips.test.mjs`) or measure in a real Chrome. It has no `IntersectionObserver` either: the checks of the
+  picture tiles bring one they drive themselves (`tests/setup.pictures.mjs`).
 - **Two realms.** The runtime evaluates our modules in Node's realm, where `globalThis` is not the jsdom window.
   In the game they are one object. Write `window.x` for a game global, never a bare `x`.
 - **CRLF.** The working tree is CRLF on Windows. `vfs.mutate` matches on LF-normalised text and throws when a

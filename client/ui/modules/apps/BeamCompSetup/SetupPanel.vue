@@ -65,9 +65,9 @@ onMounted(() => {
    2026-12-02). Two changes: the root keeps the user-select: none the Angular slot gave it, and the tooltip box is
    styled by BeamCompShared/tips.js. Rules for features added after the port stand at the end of the sheet. */
 /* position: relative makes this box the containing block the hover tooltip is positioned and
-   clamped against (v-bc-tip, ADR-0049). It moves nothing that exists: the only absolutely
-   positioned boxes in this panel are .bc-dd-list and .bc-dd-head::after, and both already
-   resolve against .bc-dd (itself relative), so neither ever reached this element. */
+   clamped against (v-bc-tip, ADR-0049). It moves nothing that exists: the other absolutely
+   positioned boxes in this panel are .bc-dd-list, .bc-dd-head::after and .bc-pick-box, and they
+   resolve against .bc-dd, the head or their .bc-row, so none ever reaches this element. */
 .bc-setup { display: flex; flex-direction: column; height: 100%; box-sizing: border-box;
   position: relative;
   font-family: 'Roboto', sans-serif; font-size: 13px; color: #f0f0f0;
@@ -306,4 +306,16 @@ onMounted(() => {
 /* Added after the port. GE's AI route verdict under a custom track's AI route row (ADR-0069 amendment 2026-12-05):
    information, so not amber like .bc-warn. */
 .bc-setup :deep(.bc-route-verdict) { font-size: 12px; color: #9aa3ad; margin: -2px 0 4px 0; }
+/* Added after the port. The car pickers (PicturePicker.vue): the tiles hang under the whole row, so the row is what
+   they are placed against and the head keeps its own arrow. The picture of the choice stands small before its name. */
+.bc-setup :deep(.bc-row:has(> .bc-pick)) { position: relative; }
+.bc-setup :deep(.bc-pick) { position: static; }
+.bc-setup :deep(.bc-pick > .bc-dd-head) { position: relative; display: flex; align-items: center; }
+.bc-setup :deep(.bc-pick-box) { position: absolute; left: 0; right: 0; top: 100%; z-index: 50; margin-top: 2px;
+  box-shadow: 0 4px 10px rgba(0,0,0,0.5); }
+.bc-setup :deep(.bc-pic) { flex: 0 0 auto; width: 48px; height: 27px; margin-right: 6px; object-fit: cover;
+  border-radius: 2px; vertical-align: middle; }
+/* With a picture the lineup's car line has little room left in a narrow panel: it wraps instead of cutting the name and
+   the color behind it. */
+.bc-setup :deep(.bc-row > span.bc-roster-carshown:has(> .bc-pic)) { white-space: normal; }
 </style>

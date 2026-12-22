@@ -17,10 +17,16 @@ import {
     assertAvoidCarsRidesTheRequest, assertCopyRules, assertOldAvoidIgnored, assertStagedGridSeesSwitches,
     assertStoredDeviationRestores, assertSwitchesRideTheRequest, assertSwitchRows, assertUntouchedSendsNothing,
 } from './setup.airacing.mjs';
+import {
+    assertBoxFitsPanel, assertChoiceShown, assertClosedRows, assertGridStandsAlone, assertLineupPictures,
+    assertNothingSent, assertOnlyNearPictures, assertPickersAreTiles, assertSearch, assertSearchGuarded,
+    assertTilePictures, assertTilesKeepHelpAway,
+} from './setup.pictures.mjs';
 
 await installDom();
 
 const SETUP = '/ui/modules/apps/BeamCompSetup';
+const SHARED = '/ui/modules/apps/BeamCompShared';
 
 const parity = name => options => assertParity(name, options);
 
@@ -153,7 +159,195 @@ const AVOID_CARS_MUTATIONS = [
     },
 ];
 
+// The car pictures (feature setup-car-pictures, ADR-0068 amendment 2026-12-22), one mutant or more per promise.
+const PICTURE_MUTATIONS = [
+    {
+        what: 'the lineup picks its car from a list of names again',
+        file: `${SETUP}/AiLineupEntry.vue`,
+        find: '<PicturePicker\n                    v-bc-tip="() => panel.tip(\'rosterCar\')"',
+        replace: '<SetupDropdown\n                    v-bc-tip="() => panel.tip(\'rosterCar\')"',
+        check: assertPickersAreTiles,
+    },
+    {
+        what: '"random" stands among the cars as a tile',
+        file: `${SETUP}/panel.js`,
+        find: "label: 'random', isPlain: true",
+        replace: "label: 'random'",
+        check: assertPickersAreTiles,
+    },
+    {
+        what: 'a configuration shows the picture of its model',
+        file: `${SETUP}/panel.js`,
+        find: 'label: config.name, picture: config.picture }))',
+        replace: 'label: config.name, picture: modelPicture(model) }))',
+        check: assertTilePictures,
+    },
+    {
+        what: 'a picture that does not load stays as a broken image',
+        file: `${SHARED}/TilePicture.vue`,
+        find: ' @error="failedSrc = src"',
+        replace: '',
+        check: assertTilePictures,
+    },
+    {
+        what: 'one matching word is enough for a hit',
+        file: `${SHARED}/TileGrid.vue`,
+        find: 'words.every(',
+        replace: '!words.length || words.some(',
+        check: assertSearch,
+    },
+    {
+        what: 'the search minds upper and lower case',
+        file: `${SHARED}/TileGrid.vue`,
+        find: 'query.value.toLowerCase()',
+        replace: 'query.value',
+        check: assertSearch,
+    },
+    {
+        what: 'the search field takes the focus on opening',
+        file: `${SHARED}/TileGrid.vue`,
+        find: "    const chosen = scroller.value.querySelector('.sel');",
+        replace: "    scroller.value.parentNode.querySelector('input').focus();\n    const chosen = scroller.value.querySelector('.sel');",
+        check: assertSearch,
+    },
+    {
+        what: 'the search field has no typing guard',
+        file: `${SHARED}/TileGrid.vue`,
+        find: '<input v-model="query" v-typing-guard ',
+        replace: '<input v-model="query" ',
+        check: assertSearchGuarded,
+    },
+    {
+        what: 'the closed row has no picture',
+        file: `${SETUP}/PicturePicker.vue`,
+        find: '            <TilePicture class="bc-pic" :src="chosenPicture" />\n',
+        replace: '',
+        check: assertClosedRows,
+    },
+    {
+        what: 'the AI car\'s "default" does not show the car it stands for',
+        file: `${SETUP}/AiSection.vue`,
+        find: ', picture: panel.modelPicture(form.value.carModel) }',
+        replace: ' }',
+        check: assertClosedRows,
+    },
+    {
+        what: 'a replaced driver shows the picture of his own car',
+        file: `${SETUP}/aiLimit.js`,
+        find: 'return record ? record.picture : panel.roster.rosterCarPicture(entry);',
+        replace: 'return panel.roster.rosterCarPicture(entry);',
+        check: assertLineupPictures,
+    },
+    {
+        what: 'the tiles open at the top instead of at the choice',
+        file: `${SHARED}/TileGrid.vue`,
+        find: '    if (chosen) {',
+        replace: '    if (false) {',
+        check: assertChoiceShown,
+    },
+    {
+        what: 'a search keeps the scroll position of the full list',
+        file: `${SHARED}/TileGrid.vue`,
+        find: '    scroller.value.scrollTop = 0;\n',
+        replace: '',
+        check: assertChoiceShown,
+    },
+    {
+        what: 'the tiles are as high as in the largest panel, whatever its size',
+        file: `${SETUP}/PicturePicker.vue`,
+        find: 'Math.min(room, MAX_HEIGHT)',
+        replace: 'MAX_HEIGHT',
+        check: assertBoxFitsPanel,
+    },
+    {
+        what: 'every picture loads on opening',
+        file: `${SHARED}/TileGrid.vue`,
+        find: '<TilePicture v-if="inRange.has(entry.v)" ',
+        replace: '<TilePicture ',
+        check: assertOnlyNearPictures,
+    },
+    {
+        what: 'a tile that left keeps its picture',
+        file: `${SHARED}/TileGrid.vue`,
+        find: '            inRange.delete(valueOf.get(target));\n',
+        replace: '',
+        check: assertOnlyNearPictures,
+    },
+    {
+        what: 'near is measured against the whole window',
+        file: `${SHARED}/TileGrid.vue`,
+        find: 'root: scroller.value, ',
+        replace: '',
+        check: assertOnlyNearPictures,
+    },
+    {
+        what: 'closed tiles are still watched',
+        file: `${SHARED}/TileGrid.vue`,
+        find: 'onBeforeUnmount(() => observer && observer.disconnect());',
+        replace: '',
+        check: assertOnlyNearPictures,
+    },
+    {
+        what: 'a pick writes the picture into the form',
+        file: `${SETUP}/panel.js`,
+        find: '    function toggle(field) {\n',
+        replace: '    function toggle(field) {\n        panel.form.carPicture = modelPicture(panel.form.carModel);\n',
+        check: assertNothingSent,
+    },
+    {
+        what: 'the help box covers the open tiles',
+        file: `${SHARED}/tips.js`,
+        find: ' || element.querySelector(QUIET_SELECTOR)',
+        replace: '',
+        check: assertTilesKeepHelpAway,
+    },
+    {
+        what: 'the shared grid leans on the setup panel',
+        file: `${SHARED}/TileGrid.vue`,
+        find: "import TilePicture from './TilePicture.vue';",
+        replace: "import TilePicture from './TilePicture.vue';\nimport '../BeamCompSetup/options.js';",
+        check: assertGridStandsAlone,
+    },
+    {
+        what: 'a tile hands back its name instead of its value',
+        file: `${SHARED}/TileGrid.vue`,
+        find: ":class=\"{ sel: entry.v === selected }\"\n                    @click=\"emit('pick', entry.v)\"\n                >\n",
+        replace: ":class=\"{ sel: entry.v === selected }\"\n                    @click=\"emit('pick', entry.label)\"\n                >\n",
+        check: assertGridStandsAlone,
+    },
+    // The parity suite reads the tiles back as the original's list: a wrong name, order or mark still fails there.
+    {
+        what: 'a tile without its name slips past the parity reading',
+        file: `${SHARED}/TileGrid.vue`,
+        find: '<span class="bc-tile-name">{{ entry.label }}</span>',
+        replace: '<span class="bc-tile-name"></span>',
+        check: parity('AI: ticking fields a lineup, the replies fill it, the editor changes one driver'),
+    },
+    {
+        what: 'the tiles in another order slip past the parity reading',
+        file: `${SHARED}/TileGrid.vue`,
+        find: 'hits.value.filter(entry => !entry.isPlain)',
+        replace: 'hits.value.filter(entry => !entry.isPlain).reverse()',
+        check: parity('cars, configs, restrictions and car lists'),
+    },
+    {
+        what: 'an unmarked choice slips past the parity reading',
+        file: `${SHARED}/TileGrid.vue`,
+        find: "class=\"bc-tile\"\n                    :class=\"{ sel: entry.v === selected }\"",
+        replace: 'class="bc-tile"',
+        check: parity('cars, configs, restrictions and car lists'),
+    },
+    {
+        what: 'a rule of the tile sheet reaches out of the tiles',
+        file: `${SHARED}/TileGrid.vue`,
+        find: '.bc-tile-plain { padding: 3px 9px; }',
+        replace: ':global(button) { padding: 3px 9px; }',
+        check: assertStylesheetVerbatim,
+    },
+];
+
 const MUTATIONS = [
+    ...PICTURE_MUTATIONS,
     ...AI_SWITCH_MUTATIONS,
     ...AVOID_CARS_MUTATIONS,
     {
