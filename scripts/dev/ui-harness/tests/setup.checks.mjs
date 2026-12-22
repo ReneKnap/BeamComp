@@ -12,7 +12,7 @@ import { angularOriginal } from '../lib/angular.mjs';
 import { SETUP_DATA, STORED_FORM, GRIDS, POOL_NAMES } from './setup.scenarios.mjs';
 
 const APP = 'BeamCompSetup';
-const UI_BUILD = '0.11.0-aicontrol-avoidcars-r1/2026-12-20';
+const UI_BUILD = '0.11.0-carpictures-r1/2026-12-22';
 const MOUNT_LINE = `[beamcomp.ui] setup panel: vue app mounted (ui ${UI_BUILD}, shared vuebase-r2 from /ui/modules/apps/BeamCompShared)`;
 const GUARD_LINE = "[beamcomp.ui] setup panel: fields pause the game keys through the game's vBngTextInput directive";
 
