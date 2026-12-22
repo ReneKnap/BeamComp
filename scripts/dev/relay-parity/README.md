@@ -40,8 +40,8 @@ quickrace tracks in both formats, the drag strips) plus four custom tracks made 
 5. **The relay test switch** (`beamcomp_init.relay_test(true)`): a client that has the race builds the same race as
    one without it, names the switch as the cause, and as the host still spawns its own prop vehicles (four of the
    cases above).
-6. **A custom track's parts:** a client writes them from the relay alone into a prefab of its own, leaving out and
-   counting the pieces whose shape it does not have.
+6. **A custom track's parts:** a client writes them from the relay alone into a prefab of its own, the same text as
+   the track itself gives, leaving out and counting the pieces whose shape it does not have.
 7. **The scenery pull:** the issuer serializes the statics (`M.track_content`), the client without the race
    materializes them (`M.absorb_track`), two cases run again, and at the end every pulled file must still hold its
    own race's scenery after every other race pulled its own.

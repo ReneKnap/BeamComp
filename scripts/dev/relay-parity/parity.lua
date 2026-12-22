@@ -36,6 +36,7 @@ local parser = require("beamcomp/race/parser")
 local discovery = require("beamcomp/race/discovery")
 local customtrack = require("beamcomp/race/customtrack")
 local prefab = require("beamcomp/race/prefab")
+local partscene = require("beamcomp/race/partscene")
 
 -- A client without the race: its discovery finds nothing.
 P.file_less = false
@@ -101,8 +102,8 @@ P.UPDATE = {laps = 7, recoverEnabled = true, recoverHoldSeconds = 4, startMode =
     quali = {duration = 420}}
 
 -- Custom tracks: none ship, so four are made up on one map (ADR-0069), a circuit, a sprint, a sprint with a driven
--- line and a sprint with parts: a single one, a row over uneven ground, and one whose shape no client has. `pieces`
--- and `missing` say what a client makes of those parts.
+-- line and a sprint with parts: an upright one, one tilted by hand on a slope, a row that leans with uneven ground, and
+-- one whose shape no client has. `pieces` and `missing` say what a client makes of those parts.
 local function gate(x, y, z, h, w)
     return {x = x, y = y, z = z, h = h, w = w}
 end
@@ -122,7 +123,7 @@ P.CUSTOM = {
         finish = gate(-60.2, 455.9, 31.4, 100.0, 12),
         line = {{x = -412.56, y = 466.62, z = 34.7}, {x = -330.1, y = 468.9, z = 34.1},
             {x = -250.0, y = 470.3, z = 33.5}, {x = -150.4, y = 462.2, z = 32.4}, {x = -60.2, y = 455.9, z = 31.9}}}},
-    {name = "ParityParts", pieces = 4, missing = 1, record = {kind = "sprint", aiRoute = "road",
+    {name = "ParityParts", pieces = 5, missing = 1, record = {kind = "sprint", aiRoute = "road",
         start = gate(374.43, 149.02, 27.14, 180.0, 12),
         gates = {gate(440.89, -6.97, 28.55, 160.0, 11)},
         finish = gate(120.3, -260.4, 25.1, 250.0, 16),
@@ -132,7 +133,9 @@ P.CUSTOM = {
                 {f = "/levels/hirochi_raceway/art/shapes/objects/no_such_shape.dae", b = {-50, -50, 0, 50, 50, 100},
                     v = 1}},
             items = {{k = "s", i = 1, x = 37000, y = 14000, z = 2714, h = 455, u = 20},
-                {k = "r", i = 1, a = {38000, 13000, 2714}, b = {38000, 12000, 2794}, n = 3, g = {15, -10}},
+                {k = "s", i = 1, x = 37500, y = 13500, z = 2714, h = 300, t = 1, s = {-57, 102}, p = 125, r = -900},
+                {k = "r", i = 1, a = {38000, 13000, 2714}, b = {38000, 12000, 2794}, n = 3, g = {15, -10}, t = 1,
+                    s = {52, 48, -12}},
                 {k = "s", i = 2, x = 37000, y = 13000, z = 2714, h = 0}}}}},
 }
 
@@ -461,18 +464,22 @@ local function pull_scenery(locator, result)
 end
 
 -- A custom track's parts need nothing but the relay: a client writes the pieces whose shape it has into a prefab of its
--- own and counts the others.
+-- own and counts the others. Every client races a custom track from the relay, the one that has it too, so the prefab is
+-- held against the one written from the track itself.
 local function check_parts(locator, encoded, result)
     for _, track in ipairs(P.CUSTOM) do
         if track.pieces and customtrack.id(P.CUSTOM_MAP, track.name) == locator.id then
+            local own_file = partscene.prefab_file(track.record)
+            local own_text = own_file and readFile(own_file) or ""
             P.file_less = true
             local race = prepare(payload_for(locator, P.CASES[1], encoded))
             P.file_less = false
             local _, file = split_parts_file(race and race.prefabFiles or {})
-            local _, written = (file and readFile(file) or ""):gsub('"class":"TSStatic"', "")
+            local text = file and readFile(file) or ""
+            local _, written = text:gsub('"class":"TSStatic"', "")
             local out = {}
-            compare({written = track.pieces, missing = track.missing},
-                {written = written, missing = race and race.missingPieces}, "parts", out)
+            compare({written = track.pieces, missing = track.missing, prefab = own_text},
+                {written = written, missing = race and race.missingPieces, prefab = text}, "parts", out)
             note(result, "parts", out)
         end
     end
