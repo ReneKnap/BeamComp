@@ -5991,10 +5991,11 @@ end
 
 -- The preview the panel draws for a lineup: payload {token, entries = [{name, car}], ai, policy}, the same
 -- slices a roll sends. Returns {token, entries} with ONE item per driver whose own car is over the limit:
--- {name, origin, car, carLabel, typeLabel, originLabel, breaks = [axis], unmet?}. `car` is what he races
--- (the own car again when nothing installed fits, `unmet`), `breaks` names the bounds his own car breaks
--- ("maxhp", "maxpwr", "minkg", "maxkg"). A driver whose car fits is not listed, so an empty list means the
--- whole lineup races its own cars. Silent: the panel asks on every change, the log line belongs to Confirm.
+-- {name, origin, car, carLabel, typeLabel, originLabel, picture?, breaks = [axis], unmet?}. `car` is what he
+-- races (the own car again when nothing installed fits, `unmet`), `picture` its picture path, `breaks` names
+-- the bounds his own car breaks ("maxhp", "maxpwr", "minkg", "maxkg"). A driver whose car fits is not
+-- listed, so an empty list means the whole lineup races its own cars. Silent: the panel asks on every
+-- change, the log line belongs to Confirm.
 function setup.limit_preview(request)
     local lineup = {}
     for index, entry in ipairs(type(request.entries) == "table" and request.entries or {}) do
@@ -6019,6 +6020,7 @@ function setup.limit_preview(request)
                 carLabel = model_label,
                 typeLabel = config_label or "stock",
                 originLabel = ai.car_label(result.origin),
+                picture = ai.car_picture(result.car),
                 breaks = axes,
                 unmet = result.unmet,
             }
