@@ -411,18 +411,18 @@ local function exit_distance(piece, point, dir)
     return math.max(0, nearest)
 end
 
--- Where a ray inside a standing piece meets the ground that piece stands on, within `reach`, or nil. The bottom of the
--- box is that ground, and on the terrain the terrain's own height is the better answer.
+-- Where a ray inside a standing piece meets the ground that piece stands on, within `reach`, or nil. The plane it was put
+-- on is that ground, and on the terrain the terrain's own height is the better answer.
 local function ground_inside(piece, point, dir, reach)
     if piece.lift > TERRAIN_TOLERANCE then
         return nil
     end
     local base = {x = piece.base.x, y = piece.base.y, z = piece.base.z - piece.lift}
-    local fall = dot(dir, piece.z)
+    local fall = dot(dir, piece.up)
     if fall > -1e-6 then
         return nil
     end
-    local distance = dot({x = base.x - point.x, y = base.y - point.y, z = base.z - point.z}, piece.z) / fall
+    local distance = dot({x = base.x - point.x, y = base.y - point.y, z = base.z - point.z}, piece.up) / fall
     if distance > reach then
         return nil
     end
@@ -465,15 +465,77 @@ function M.cast(ray, reach)
     return nil, "only parts of this track there"
 end
 
+-- The piece of the editor `point` lies in and its object, leaving out the pieces in `hidden`.
+local function standing_at(point, hidden)
+    for _, entry in pairs(scene.standing) do
+        for i, piece in ipairs(entry.pieces) do
+            if not hidden[piece] and inside(piece, point) then
+                return piece, entry.objects[i]
+            end
+        end
+    end
+    return nil
+end
+
+-- The surface height below `start` as if the editor's pieces were not there: true plus the height or nil for none, or
+-- false when the engine cannot say. This is the slower ray of the engine's own editor. Unlike castRayStatic it obeys
+-- disableCollision at once, so a piece can stand aside for one look (editor/api/gizmo.lua does the same).
+local function look_behind_pieces(start)
+    local hidden, aside = {}, {}
+    local ok, height = try("looking behind the parts", function()
+        local from, to = vec3(start.x, start.y, start.z), vec3(start.x, start.y, start.z - MAX_DROP)
+        for _ = 1, MAX_PASSES do
+            local hit = Engine.castRay(from, to, true, false)
+            local piece, object
+            if hit then
+                piece, object = standing_at(hit.pt, hidden)
+            end
+            if not piece then
+                return hit and hit.pt.z or nil
+            end
+            object:disableCollision()
+            hidden[piece] = true
+            aside[#aside + 1] = object
+        end
+        return nil
+    end)
+    for _, object in ipairs(aside) do
+        try("enableCollision", function() object:enableCollision() end)
+    end
+    return ok, height
+end
+
+-- The height of the surface met from `window` metres above `hint_z` downwards, or nil where there is none: no terrain
+-- height stands in for a miss, so a point beyond the edge of a bridge is not taken for ground. The editor's own pieces do
+-- not count. Under one of them the ground is looked at itself: the bottom of its box would only repeat how it stands now.
+function M.surface_z(x, y, hint_z, window)
+    if type(castRayStatic) ~= "function" or type(vec3) ~= "function" then
+        return nil
+    end
+    local start = {x = x, y = y, z = hint_z + window}
+    local ok, distance = pcall(castRayStatic, vec3(x, y, start.z), vec3(0, 0, -1), MAX_DROP)
+    if not ok or type(distance) ~= "number" or distance < 0 or distance >= MAX_DROP then
+        return nil
+    end
+    local z = start.z - distance
+    if not hull_at({x = x, y = y, z = z}) then
+        return z
+    end
+    local looked, height = look_behind_pieces(start)
+    if looked then
+        return height
+    end
+    local ground = M.cast({pos = start, dir = {x = 0, y = 0, z = -1}}, MAX_DROP)
+    return ground and ground.z or nil
+end
+
 -- The surface height under (x, y), searched from `window` metres above `hint_z`: placement.ground_z without the
 -- editor's own pieces.
 function M.ground_z(x, y, hint_z, window)
     if #scene.hulls == 0 then
         return placement.ground_z(x, y, hint_z, window)
     end
-    local start = {x = x, y = y, z = hint_z + window}
-    local hit = M.cast({pos = start, dir = {x = 0, y = 0, z = -1}}, MAX_DROP)
-    return hit and hit.z or terrain_z(x, y)
+    return M.surface_z(x, y, hint_z, window) or terrain_z(x, y)
 end
 
 return M
