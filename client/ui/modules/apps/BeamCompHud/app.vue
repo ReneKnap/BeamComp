@@ -12,7 +12,7 @@ import RaceHud from './RaceHud.vue';
 
 // The UI half of the build proof, the same string as BUILD_MARKER in GE's init.lua. Only the Vue HUD writes it,
 // so the mount line also proves the Angular HUD is not the one running.
-const UI_BUILD = '0.11.0-trackprops-r1/2026-12-22';
+const UI_BUILD = '0.11.0-trackprops-r2/2026-12-22';
 
 useAppBoundary({ build: UI_BUILD, report });
 </script>
