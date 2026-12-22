@@ -11508,6 +11508,9 @@ function custom_tracks.shape_problem(track)
     if (track.finish ~= nil and type(track.finish) ~= "table") or (track.line ~= nil and type(track.line) ~= "table") then
         return "a finish or a driven line that is not a table"
     end
+    if track.parts ~= nil and type(track.parts) ~= "table" then
+        return "parts that are not a table"
+    end
     local ok, encoded = pcall(Util.JsonEncode, track)
     if not ok or type(encoded) ~= "string" then
         return "it cannot be encoded"

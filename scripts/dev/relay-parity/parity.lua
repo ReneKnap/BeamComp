@@ -26,7 +26,8 @@ P.MODEL_BY_DESIGN = {
 P.STATE_BY_DESIGN = {
     relayed = "nil when the race was parsed here, truthy when it was built from the relay",
     prefabFiles = "local scenery paths against the pulled copies: empty before the pull, afterwards every local "
-        .. "file that has statics, in order (a cones-only prefab has nothing to pull, ADR-0020)",
+        .. "file that has statics, in order (a cones-only prefab has nothing to pull, ADR-0020); the file a custom "
+        .. "track's parts are written into is there on both from the start",
     coneFiles = "the host's quickrace cone source (ADR-0025); a client without the race is never the host",
 }
 
@@ -99,8 +100,9 @@ P.SWITCH_CASES = {1, 3, 10, 12}
 P.UPDATE = {laps = 7, recoverEnabled = true, recoverHoldSeconds = 4, startMode = "f1", jumpPenaltySeconds = 5,
     quali = {duration = 420}}
 
--- Custom tracks: none ship, so three are made up on one map (ADR-0069), a circuit, a sprint and a sprint with a
--- driven line.
+-- Custom tracks: none ship, so four are made up on one map (ADR-0069), a circuit, a sprint, a sprint with a driven
+-- line and a sprint with parts: a single one, a row over uneven ground, and one whose shape no client has. `pieces`
+-- and `missing` say what a client makes of those parts.
 local function gate(x, y, z, h, w)
     return {x = x, y = y, z = z, h = h, w = w}
 end
@@ -120,6 +122,18 @@ P.CUSTOM = {
         finish = gate(-60.2, 455.9, 31.4, 100.0, 12),
         line = {{x = -412.56, y = 466.62, z = 34.7}, {x = -330.1, y = 468.9, z = 34.1},
             {x = -250.0, y = 470.3, z = 33.5}, {x = -150.4, y = 462.2, z = 32.4}, {x = -60.2, y = 455.9, z = 31.9}}}},
+    {name = "ParityParts", pieces = 4, missing = 1, record = {kind = "sprint", aiRoute = "road",
+        start = gate(374.43, 149.02, 27.14, 180.0, 12),
+        gates = {gate(440.89, -6.97, 28.55, 160.0, 11)},
+        finish = gate(120.3, -260.4, 25.1, 250.0, 16),
+        parts = {
+            shapes = {{f = "/levels/hirochi_raceway/art/shapes/objects/barrier_concrete1.dae",
+                    b = {-200, -30, 0, 200, 30, 100}},
+                {f = "/levels/hirochi_raceway/art/shapes/objects/no_such_shape.dae", b = {-50, -50, 0, 50, 50, 100},
+                    v = 1}},
+            items = {{k = "s", i = 1, x = 37000, y = 14000, z = 2714, h = 455, u = 20},
+                {k = "r", i = 1, a = {38000, 13000, 2714}, b = {38000, 12000, 2794}, n = 3, g = {15, -10}},
+                {k = "s", i = 2, x = 37000, y = 13000, z = 2714, h = 0}}}}},
 }
 
 -- ===== comparison =============================================================================================
@@ -189,6 +203,19 @@ local function basename(path)
     return tostring(path):match("[^/]+$") or tostring(path)
 end
 
+-- A state's prefab files without the one its custom track's parts are written into, and that one.
+local function split_parts_file(files)
+    local rest, parts_file = {}, nil
+    for _, file in ipairs(files) do
+        if basename(file) == "beamcomp_track_parts.prefab.json" then
+            parts_file = file
+        else
+            rest[#rest + 1] = file
+        end
+    end
+    return rest, parts_file
+end
+
 -- STATE_BY_DESIGN's rules. Each returns nil when the field holds to it, else what is wrong.
 local STATE_RULES = {
     relayed = function(mine, theirs)
@@ -205,6 +232,12 @@ local STATE_RULES = {
         end
     end,
     prefabFiles = function(mine, theirs, phase)
+        local my_parts, their_parts
+        mine, my_parts = split_parts_file(mine)
+        theirs, their_parts = split_parts_file(theirs)
+        if my_parts ~= their_parts then
+            return "the parts file is " .. describe(my_parts) .. " here and " .. describe(their_parts) .. " there"
+        end
         if phase == "before pull" then
             if #theirs > 0 then
                 return "scenery before the pull: " .. describe(theirs)
@@ -379,7 +412,7 @@ local function check_switch(locator, encoded, result)
             -- The host spawns what a normal host spawns of prop vehicles: its mission prefabs' cones and its
             -- quickrace cone source, from its own files.
             local sources = {}
-            for _, file in ipairs(mine.prefabFiles) do
+            for _, file in ipairs((split_parts_file(mine.prefabFiles))) do
                 if file:find("%.prefab%.json$") then
                     sources[#sources + 1] = file
                 end
@@ -427,6 +460,24 @@ local function pull_scenery(locator, result)
     return written, #encoded
 end
 
+-- A custom track's parts need nothing but the relay: a client writes the pieces whose shape it has into a prefab of its
+-- own and counts the others.
+local function check_parts(locator, encoded, result)
+    for _, track in ipairs(P.CUSTOM) do
+        if track.pieces and customtrack.id(P.CUSTOM_MAP, track.name) == locator.id then
+            P.file_less = true
+            local race = prepare(payload_for(locator, P.CASES[1], encoded))
+            P.file_less = false
+            local _, file = split_parts_file(race and race.prefabFiles or {})
+            local _, written = (file and readFile(file) or ""):gsub('"class":"TSStatic"', "")
+            local out = {}
+            compare({written = track.pieces, missing = track.missing},
+                {written = written, missing = race and race.missingPieces}, "parts", out)
+            note(result, "parts", out)
+        end
+    end
+end
+
 local function check_race(locator, run)
     local result = new_result(locator)
     H.level = locator.map
@@ -456,6 +507,7 @@ local function check_race(locator, run)
     end
     check_map_guard(locator, encoded, result)
     check_switch(locator, encoded, result)
+    check_parts(locator, encoded, result)
 
     local written, scenery_bytes = pull_scenery(locator, result)
     run.pulled[locator.id] = written

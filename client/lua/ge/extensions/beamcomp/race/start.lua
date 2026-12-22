@@ -19,6 +19,7 @@ local maps = require("beamcomp/race/maps")
 local prefab = require("beamcomp/race/prefab")
 local dragstrip = require("beamcomp/race/dragstrip")
 local customtrack = require("beamcomp/race/customtrack")
+local partscene = require("beamcomp/race/partscene")
 
 local LOG_TAG = "beamcomp.race"
 
@@ -297,6 +298,16 @@ local function direction_prefabs(prefab_files, direction)
         end
     end
     return kept
+end
+
+-- Every scenery file a race spawns for `direction`: its prefabs, and the one a custom track's parts are written into
+-- here, the same in both directions (ADR-0069 amendment 2026-12-22). Also returns how many parts' pieces this client
+-- leaves out because it does not have their shape.
+local function scenery_files(race, direction)
+    local files = direction_prefabs(race.props.prefabFiles, direction)
+    local parts_file, left_out = partscene.prefab_file(race)
+    files[#files + 1] = parts_file
+    return files, left_out
 end
 
 -- Resolve the effective travel direction for this start (ADR-0018/0019). The pre-flight check already
@@ -887,7 +898,8 @@ end
 -- out, and whether to tell the player.
 --
 -- A custom track (ADR-0069) takes the relay first on EVERY client, the issuer included: a client's fetched copy
--- can be an older revision, the relay is the one the issuer validated. A custom track has no scenery to pull.
+-- can be an older revision, the relay is the one the issuer validated. Its parts ride in the relayed model, so it has
+-- no scenery to pull.
 --
 -- `relay_test` is the relay test switch (init.lua M.relay_test): this client has the race but builds it the way a
 -- client without it does, so the relay is its only source and a missing relay refuses the race as it would there.
@@ -1106,6 +1118,8 @@ function M.prepare(payload, options)
         plan.count = #plan.entries
     end
 
+    local prefab_files, missing_pieces = scenery_files(race, direction)
+
     log("I", LOG_TAG, string.format(
         "race '%s' ready: slot %d of %d (%d grid poses), mode=%s laps=%d dir=%s (%d crossings) "
         .. "at (%.1f, %.1f, %.1f)",
@@ -1140,7 +1154,9 @@ function M.prepare(payload, options)
         -- with an empty prefabFiles the pull is still in flight (or was missed), and the props are loaded
         -- as soon as it lands. A client that parsed locally never needs any of that.
         relayed = relayed,
-        prefabFiles = direction_prefabs(race.props.prefabFiles, direction),
+        prefabFiles = prefab_files,
+        -- How many pieces of a custom track's parts this client leaves out, 0 for none; the player is told once.
+        missingPieces = missing_pieces,
         -- The host-only cone source (ADR-0025): the quickrace track prefab whose cone vehicles the host
         -- spawns once for BeamMP to sync. Empty for missions (their cones ride in prefabFiles). Not run
         -- through direction_prefabs -- track prefabs are not forward/reverse-named. A host under the relay test
@@ -1313,7 +1329,7 @@ function M.anchor(race_name, direction)
         base_pose = base_pose,
         gate_normal = gate_normal,
         raceId = locator.id,
-        prefabFiles = direction_prefabs(race.props.prefabFiles, direction),
+        prefabFiles = (scenery_files(race, direction)),
         checkpoints = route,
         strip = strip ~= nil or nil,
         default_params = strip and strip_race_params(strip) or nil,
@@ -1357,7 +1373,7 @@ function M.needs_track(race_id, relay_test)
     if type(race_id) ~= "string" or race_id == "" then
         return false
     end
-    -- A custom track (ADR-0069) is checkpoints and a start line only: there is no scenery to pull.
+    -- A custom track (ADR-0069) has nothing to pull: its parts come with the relayed race.
     if track_cache[race_id] or customtrack.is_custom_id(race_id) then
         return false
     end

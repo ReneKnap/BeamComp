@@ -20,12 +20,12 @@ only.
 | `py check.py --verbose` | Every difference, not just the first one per race. |
 
 Run it after any change to the race model (`race/parser.lua`, `race/quickrace.lua`, `race/dragstrip.lua`,
-`race/customtrack.lua`), to `race/start.lua`, or after a game update.
+`race/customtrack.lua`, `race/trackparts.lua`), to `race/start.lua`, or after a game update.
 
 ## What it does
 
 For every race BeamComp's own discovery finds in the install (missions of every type the parser reads, the level
-quickrace tracks in both formats, the drag strips) plus three custom tracks made up in `parity.lua` (none ship):
+quickrace tracks in both formats, the drag strips) plus four custom tracks made up in `parity.lua` (none ship):
 
 1. **The issuer:** parses the race and builds its verdict (`race/start.lua` `M.validate`), whose `raceData` is
    what the server relays. It goes through the game's own `jsonEncode` and an exact JSON decode, as on the wire.
@@ -40,10 +40,12 @@ quickrace tracks in both formats, the drag strips) plus three custom tracks made
 5. **The relay test switch** (`beamcomp_init.relay_test(true)`): a client that has the race builds the same race as
    one without it, names the switch as the cause, and as the host still spawns its own prop vehicles (four of the
    cases above).
-6. **The scenery pull:** the issuer serializes the statics (`M.track_content`), the client without the race
+6. **A custom track's parts:** a client writes them from the relay alone into a prefab of its own, leaving out and
+   counting the pieces whose shape it does not have.
+7. **The scenery pull:** the issuer serializes the statics (`M.track_content`), the client without the race
    materializes them (`M.absorb_track`), two cases run again, and at the end every pulled file must still hold its
    own race's scenery after every other race pulled its own.
-7. **The sizes:** the encoded `raceData` (max, median, the five largest) and the pulled scenery.
+8. **The sizes:** the encoded `raceData` (max, median, the five largest) and the pulled scenery.
 
 Numbers compare within `P.TOLERANCE` (1e-6): the wire carries 14 significant digits (CLAUDE.md "JSON at
 boundaries"). A table key has to match in type as well, so a list that comes back as an object fails.
