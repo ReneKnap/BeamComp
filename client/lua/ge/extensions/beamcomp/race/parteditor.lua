@@ -4,7 +4,10 @@
 -- Lives at lua/ge/extensions/beamcomp/race/parteditor.lua inside the client mod zip. Target: client GE (LuaJIT 5.1).
 -- The parts themselves belong to the session (race/trackeditor.lua, state.parts and state.part), so save, load, undo and
 -- the unsaved flag cover them. This module changes them, always by putting a new list there. It makes no engine call:
--- init.lua installs M.measure, M.ground and M.encode, race/partscene.lua shows what state.parts holds.
+-- init.lua installs M.measure, M.ground, M.surface and M.encode, race/partscene.lua shows what state.parts holds.
+--
+-- A part that follows the ground's slope is measured again by every edit that moves or turns it (trackparts.measured),
+-- also while it is dragged. What was measured is stored in the part.
 --
 -- The mouse mode (ADR-0070) edits gates or parts, never both: M.state.what says which. A press in parts mode picks an
 -- end of the selected row (its grab handle), then any part, then free ground.
@@ -49,9 +52,11 @@ local END_POST_RADIUS = 0.12
 local END_BELOW = 0.6
 local END_ABOVE = 2.6
 
--- (file) -> a shape entry or nil, (x, y, hint, window) -> the ground's height or nil, (table) -> JSON text.
+-- (file) -> a shape entry or nil, (x, y, hint, window) -> the ground's height or nil, the same without the terrain where
+-- nothing was met (a slope is measured with it), (table) -> JSON text.
 M.measure = nil
 M.ground = nil
+M.surface = nil
 M.encode = nil
 
 -- What the next press does. It outlives New and Load: it is the admin's choice, not the track's.
@@ -158,13 +163,14 @@ function M.track_bytes()
 end
 
 -- What stops `item` from joining the track, as a sentence, or nil. `room` is what is left without it:
--- {pieces, bytes}, from room_without.
+-- {pieces, bytes, replaced}, from room_without. An item no larger than the one it replaces always fits.
 local function refusal(item, room)
     local pieces = trackparts.piece_count(item)
     if pieces > room.pieces then
         return string.format("A track has room for %d pieces.", trackparts.MAX_PIECES)
     end
-    if encoded_size(item) + 1 > room.bytes then
+    local size = encoded_size(item) + 1
+    if size > room.bytes and size > room.replaced then
         return "The track is full. Delete a part or clear the driven line to make room."
     end
     return nil
@@ -176,14 +182,21 @@ local function room_without(replaced, new_shape)
     local parts = session().parts
     local pieces = trackparts.MAX_PIECES - trackparts.count_pieces(parts)
     local bytes = M.MAX_TRACK_BYTES - M.RESERVED_BYTES - M.track_bytes()
+    local replaced_bytes = 0
     if replaced then
         pieces = pieces + trackparts.piece_count(replaced)
-        bytes = bytes + encoded_size(replaced) + 1
+        replaced_bytes = encoded_size(replaced) + 1
+        bytes = bytes + replaced_bytes
     end
     if new_shape then
         bytes = bytes - encoded_size(new_shape) - 1
     end
-    return {pieces = pieces, bytes = bytes}
+    return {pieces = pieces, bytes = bytes, replaced = replaced_bytes}
+end
+
+-- `item` with the slope of the ground where it stands now.
+local function measured(item, shape)
+    return trackparts.measured(item, shape, M.surface)
 end
 
 -- ===== placing ==================================================================================================
@@ -212,7 +225,7 @@ local function append_single(point, look)
         return nil, why
     end
     local heading = M.state.heading or trackmouse.start_heading(nil, point, look)
-    local item = trackparts.new_single(chosen.index, point, heading)
+    local item = measured(trackparts.new_single(chosen.index, point, heading), chosen.shape)
     why = refusal(item, chosen.room)
     if why then
         return nil, why
@@ -247,23 +260,39 @@ end
 
 local function turned(item, shape, degrees)
     if item.k == trackparts.SINGLE then
-        return trackparts.with(item, {h = trackparts.stored_heading(degrees)})
+        return measured(trackparts.with(item, {h = trackparts.stored_heading(degrees)}), shape)
     end
     local origin = turning.result == item and turning.origin or item
-    local row = trackparts.turn_row(origin, shape, degrees, M.ground)
+    local row = measured(trackparts.turn_row(origin, shape, degrees, M.ground), shape)
     turning = {result = row, origin = origin}
     return row
 end
 
-local function raised(item, metres)
-    local result = trackparts.with(item, {u = height_field(metres)})
-    if result.u == 0 then
-        result.u = nil
-    end
+-- `item` with one of its fields set, or without it for nil and 0: a field at its default is not stored.
+local function with_optional(item, field, value)
+    local result = trackparts.with(item, {})
+    result[field] = value ~= 0 and value or nil
     return result
 end
 
--- The panel's knobs of the selected part: "heading" in degrees, "height" in metres above the ground.
+local KNOBS = {
+    heading = {name = "heading", change = turned},
+    height = {name = "height", change = function(item, _, metres)
+        return with_optional(item, "u", height_field(metres))
+    end},
+    tiltForward = {name = "tilt forward", single_only = true, change = function(item, _, degrees)
+        return with_optional(item, "p", trackparts.stored_tilt(degrees))
+    end},
+    tiltSideways = {name = "tilt sideways", single_only = true, change = function(item, _, degrees)
+        return with_optional(item, "r", trackparts.stored_tilt(degrees))
+    end},
+    followSlope = {name = "slope", is_switch = true, change = function(item, shape, value)
+        return trackparts.set_follows_slope(item, value ~= 0, shape, M.surface)
+    end},
+}
+
+-- The panel's settings of the selected part: "heading", "tiltForward" and "tiltSideways" in degrees, "height" in metres
+-- above the ground, "followSlope" 1 for on and 0 for off. A row takes its pitch from the ground, so it has no tilt.
 function M.set_knob(knob, value)
     local item, shape = selected_item()
     if not item then
@@ -272,27 +301,33 @@ function M.set_knob(knob, value)
     if type(value) ~= "number" or value ~= value then
         return nil, "That is not a number."
     end
-    local change
-    if knob == "heading" then
-        change = turned(item, shape, value)
-    elseif knob == "height" then
-        change = raised(item, value)
-    else
-        return nil, "A part has no such setting."
+    local setting = KNOBS[knob]
+    if not setting or (setting.single_only and item.k == trackparts.ROW) then
+        return nil, "This part has no such setting."
     end
-    if change.k == trackparts.ROW then
-        local why = refusal(change, room_without(item))
-        if why then
-            return nil, why
-        end
+    if setting.is_switch and trackparts.follows_slope(item) == (value ~= 0) then
+        return true
     end
-    trackeditor.record_part_knob(knob .. " of " .. M.item_name(item), knob, item, change)
+    local change = setting.change(item, shape, value)
+    local why = refusal(change, room_without(item))
+    if why then
+        return nil, why
+    end
+    -- Turns of a knob in a row are one undo step, a switch is one each time: on and off again would undo to nothing.
+    local step = setting.is_switch and knob .. (value ~= 0 and " on" or " off") or knob
+    trackeditor.record_part_knob(setting.name .. " of " .. M.item_name(item), step, item, change)
     local parts = session().parts
     set_parts(parts.shapes, with_item(parts.items, session().part, change), session().part)
     if knob == "heading" and item.k == trackparts.SINGLE then
         M.state.heading = change.h / 10
     end
     return true
+end
+
+-- The selected part in one line, for the log.
+function M.selected_text()
+    local item = selected_item()
+    return item and string.format("%s: %s", M.item_name(item), trackparts.describe_tilt(item)) or "no part selected"
 end
 
 function M.delete_selected()
@@ -456,9 +491,10 @@ end
 
 local EDIT_NAMES = {row = "draw ", ["end"] = "pull ", part = "move "}
 
--- Put `item` where the gesture works, unless it does not fit: then the last one that did stays, and the reason is told
--- when the button is released.
+-- Put `item` where the gesture works, measured there, unless it does not fit: then the last one that did stays, and the
+-- reason is told when the button is released.
 local function apply(gesture, item, shapes, items)
+    item = measured(item, shapes[item.i])
     gesture.room = gesture.room or (gesture.chosen and gesture.chosen.room) or room_without(gesture.item)
     gesture.refused = refusal(item, gesture.room)
     if gesture.refused then
@@ -515,6 +551,7 @@ function M.follow(gesture, ground, dx)
         local heading = (gesture.item.h / 10 + dx * trackmouse.TURN_PER_PIXEL) % 360
         local parts = session().parts
         local item = trackparts.with(gesture.item, {h = trackparts.stored_heading(heading)})
+        item = measured(item, parts.shapes[item.i])
         set_parts(parts.shapes, with_item(parts.items, gesture.index, item), gesture.index)
         M.state.heading = heading
         return
@@ -542,12 +579,12 @@ local function outcome(gesture)
     end
     if item.k == trackparts.ROW then
         local heading, length = trackparts.row_line(item)
-        return string.format("%s%s: %.1f m at heading %.0f, %d piece(s)", EDIT_NAMES[gesture.kind] or "", gesture.name,
-            length, heading, trackparts.piece_count(item))
+        return string.format("%s%s: %.1f m at heading %.0f, %d piece(s), %s", EDIT_NAMES[gesture.kind] or "",
+            gesture.name, length, heading, trackparts.piece_count(item), trackparts.describe_tilt(item))
     end
     local at = trackparts.anchor(item)
-    return string.format("%s%s at (%.1f, %.1f, %.1f), heading %.0f", gesture.kind == "single" and "place " or "move ",
-        gesture.name, at.x, at.y, at.z, item.h / 10)
+    return string.format("%s%s at (%.1f, %.1f, %.1f), heading %.0f, %s", gesture.kind == "single" and "place " or "move ",
+        gesture.name, at.x, at.y, at.z, item.h / 10, trackparts.describe_tilt(item))
 end
 
 -- The press ended. Its change becomes one undo step, or is put back when `cancelled`. Returns what it did, for the log,
@@ -584,8 +621,17 @@ local function selected_summary()
     if is_row then
         heading, length = trackparts.row_line(item)
     end
-    return {name = M.item_name(item), row = is_row, heading = heading or item.h / 10, height = (item.u or 0) / 100,
-        length = length, pieces = trackparts.piece_count(item)}
+    return {
+        name = M.item_name(item),
+        row = is_row,
+        heading = heading or item.h / 10,
+        height = trackparts.optional(item, "u") / 100,
+        tiltForward = not is_row and trackparts.optional(item, "p") / 10 or nil,
+        tiltSideways = not is_row and trackparts.optional(item, "r") / 10 or nil,
+        followSlope = trackparts.follows_slope(item),
+        length = length,
+        pieces = trackparts.piece_count(item),
+    }
 end
 
 local size_cache = {}   -- the record's size at one version of one session
@@ -660,12 +706,16 @@ end
 
 local function label(item, text, color, items)
     local at = trackparts.anchor(item)
-    local top = 0
+    local top = at.z
     local first = item_pieces(item)[1]
     if first then
-        top = (first.box[6] - first.box[3]) / 100
+        for _, x in ipairs({1, 4}) do
+            for _, y in ipairs({2, 5}) do
+                top = math.max(top, corner(first, x, y, 3).z, corner(first, x, y, 6).z)
+            end
+        end
     end
-    items.texts[#items.texts + 1] = {pos = {x = at.x, y = at.y, z = at.z + top + 1.0}, text = text, color = color,
+    items.texts[#items.texts + 1] = {pos = {x = at.x, y = at.y, z = top + 1.0}, text = text, color = color,
         background = COLORS.label_bg}
 end
 

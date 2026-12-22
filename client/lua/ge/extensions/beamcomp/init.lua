@@ -7927,9 +7927,14 @@ function M.track_part_form(form)
     M.tracks.answer(M.parteditor.set_form(form))
 end
 
+-- "heading", "height", "tiltForward", "tiltSideways", or the switch "followSlope" (1 or 0).
 function M.track_part_knob(knob, value)
     if M.tracks.can_edit() then
-        M.tracks.answer(M.parteditor.set_knob(knob, value))
+        local ok, why = M.parteditor.set_knob(knob, value)
+        M.tracks.answer(ok, why)
+        if ok then
+            log("I", "beamcomp.track", string.format("part %s %s -> %s", knob, tostring(value), M.parteditor.selected_text()))
+        end
     end
 end
 
@@ -9513,6 +9518,7 @@ function M.onExtensionLoaded()
     -- What the parts are edited with (race/parteditor.lua makes no engine call itself).
     M.parteditor.measure = M.partscene.measure
     M.parteditor.ground = M.partscene.ground_z
+    M.parteditor.surface = M.partscene.surface_z
     M.parteditor.encode = jsonEncode
     -- The grid editor's ways out live in race/gridcam.lua EXITS; each row also says what a race-setup panel that
     -- stepped aside for the grid editor does, and this is how gridcam tells it.
