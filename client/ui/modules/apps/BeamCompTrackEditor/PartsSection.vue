@@ -24,8 +24,15 @@
     <div v-if="parts().selected" class="bc-section">
         <div class="bc-section-title">Selected part</div>
         <div class="bc-part-name">{{ selectedText() }}</div>
+        <div class="bc-row" v-bc-tip="() => track.tip('partFollowSlope')">
+            <span>Follow slope</span>
+            <div class="bc-seg bc-form-seg">
+                <button :class="{ on: !parts().selected.followSlope }" @click="track.setFollowSlope(false)">Off</button>
+                <button :class="{ on: parts().selected.followSlope }" @click="track.setFollowSlope(true)">On</button>
+            </div>
+        </div>
         <KnobRow
-            v-for="knob in PART_KNOBS"
+            v-for="knob in partKnobs(parts().selected)"
             :key="knob.key"
             :label="knob.label"
             :tip="knob.tip"
@@ -44,12 +51,12 @@
 </template>
 
 <script setup>
-// The parts of the track (ADR-0069 amendment 2026-12-22): how the next press places, the selected part's two settings,
-// and the list to choose from (PartList.vue). Shown instead of the gates while Edit says Parts; GE owns the parts and
-// does the placing (race/parteditor.lua).
+// The parts of the track (ADR-0069 amendment 2026-12-22): how the next press places, the selected part's settings, and
+// the list to choose from (PartList.vue). Shown instead of the gates while Edit says Parts; GE owns the parts and does
+// the placing (race/parteditor.lua).
 import { inject } from 'vue';
 import { vBcTip } from '../BeamCompShared/tips.js';
-import { formatNumber, PART_KNOBS, TRACK_KEY } from './track.js';
+import { formatNumber, partKnobs, TRACK_KEY } from './track.js';
 import { mouseKeysLine } from './keys.js';
 import KnobRow from './KnobRow.vue';
 import PartList from './PartList.vue';

@@ -31,11 +31,17 @@ export const KNOBS = [
     { key: 'width', label: 'Width', tip: 'gateWidth', coarse: 1, fine: 0.5 },
 ];
 
-// The two knobs of the selected part (init.lua M.track_part_knob).
+// The knobs of the selected part (init.lua M.track_part_knob). A row takes its pitch from the ground, so it has no tilt.
 export const PART_KNOBS = [
     { key: 'heading', label: 'Heading', tip: 'partHeading', coarse: 5, fine: 1 },
     { key: 'height', label: 'Height', tip: 'partHeight', coarse: 0.5, fine: 0.05 },
+    { key: 'tiltForward', label: 'Tilt forward', tip: 'partTiltForward', coarse: 5, fine: 1, singleOnly: true },
+    { key: 'tiltSideways', label: 'Tilt sideways', tip: 'partTiltSideways', coarse: 5, fine: 1, singleOnly: true },
 ];
+
+export function partKnobs(selected) {
+    return PART_KNOBS.filter(knob => !(knob.singleOnly && selected.row));
+}
 
 // The width stepper of the next gates.
 export const WIDTH_STEPS = { coarse: 1, fine: 0.5 };
@@ -274,6 +280,11 @@ export function createTrackEditor() {
         setPartKnob(knob, Math.round(((Number(selected[knob]) || 0) + delta) * 1000) / 1000);
     }
 
+    // Whether the selected part follows the ground's slope: GE takes 1 for on and 0 for off.
+    function setFollowSlope(isOn) {
+        setPartKnob('followSlope', isOn ? 1 : 0);
+    }
+
     function deletePart() {
         callInit('track_part_delete');
     }
@@ -400,6 +411,6 @@ export function createTrackEditor() {
         setWidth, stopRecording, openKeys, placeWith, placeCrosshair, selectGate, stepGate, setKnob, stepKnob,
         deleteGate, insertGate, undo, checkName, nameProblem, canSave, save, saveLabel, canGoToGrid, toGrid, close,
         requestData, tip, partList, partForm, editsParts, editWhat, onParts, openPartCategory, choosePart, setPartForm,
-        setPartKnob, stepPartKnob, deletePart,
+        setPartKnob, stepPartKnob, setFollowSlope, deletePart,
     };
 }

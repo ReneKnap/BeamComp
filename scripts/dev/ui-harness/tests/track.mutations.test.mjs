@@ -266,6 +266,27 @@ const MUTATIONS = [
         check: assertSelectedPart,
     },
     {
+        what: 'a row offers the tilt of a single part',
+        file: `${APP}/track.js`,
+        find: '!(knob.singleOnly && selected.row)',
+        replace: 'true',
+        check: assertSelectedPart,
+    },
+    {
+        what: 'the slope switch sends the same for on and off',
+        file: `${APP}/track.js`,
+        find: "setPartKnob('followSlope', isOn ? 1 : 0);",
+        replace: "setPartKnob('followSlope', 1);",
+        check: assertSelectedPart,
+    },
+    {
+        what: 'the slope switch always shows on',
+        file: `${APP}/PartsSection.vue`,
+        find: ':class="{ on: parts().selected.followSlope }"',
+        replace: ':class="{ on: true }"',
+        check: assertSelectedPart,
+    },
+    {
         what: 'the parts list is asked for with every push',
         file: `${APP}/track.js`,
         find: ' || partListAsked === map',

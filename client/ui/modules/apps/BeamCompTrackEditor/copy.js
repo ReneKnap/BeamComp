@@ -38,6 +38,10 @@ export const TIPS = {
     moreParts: 'Show more of these parts.',
     partHeading: 'The direction the part points, in degrees.',
     partHeight: 'How high the part stands above the ground, in meters.',
+    partFollowSlope: 'On: the part leans with the ground under it, also while you move it. Off: it stands upright.',
+    partTiltForward: 'Lowers one end of the long side and raises the other, in degrees. The lowest corner stays on the '
+        + 'ground.',
+    partTiltSideways: 'Leans the part over to one side, in degrees. At 90 it lies on its side.',
     deletePart: 'Delete this part. A row goes as a whole.',
     mouseKeys: 'These keys work while you place with the mouse.',
     width: 'How wide the next checkpoints are, in meters.',

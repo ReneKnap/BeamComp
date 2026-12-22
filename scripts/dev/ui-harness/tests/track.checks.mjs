@@ -64,14 +64,19 @@ async function pressButton(app, caption) {
     await press(app, button(app, caption));
 }
 
-// The field of the `index`-th row whose label span reads `label`.
-function rowField(app, label, index = 0) {
+// The `index`-th row whose label span reads `label`.
+function labelRow(app, label, index = 0) {
     const rows = app.queryAll('.bc-row').filter(row => {
         const span = row.querySelector(':scope > span');
         return span && textOf(span) === label;
     });
     assert.ok(rows[index], `row "${label}" #${index}`);
-    const input = rows[index].querySelector('input');
+    return rows[index];
+}
+
+// The field of that row.
+function rowField(app, label, index = 0) {
+    const input = labelRow(app, label, index).querySelector('input');
     assert.ok(input, `a field in "${label}"`);
     return input;
 }
@@ -360,29 +365,44 @@ export async function assertPartPlacing({ vfs } = {}) {
     });
 }
 
-// The selected part: its name, a row with its length and pieces, heading and height as knobs, delete.
+// The selected part: its name, a row with its length and pieces, the slope switch, the knobs, delete. Only a single part
+// can be tilted by hand.
 export async function assertSelectedPart({ vfs } = {}) {
     await withPanel({ vfs }, async ({ app, world }) => {
         await openParts(app);
         assert.ok(!sectionTitles(app).includes('Selected part'), 'nothing selected');
         await app.emit('BeamCompTrackState', partsState({
-            selected: { name: 'cone', row: false, heading: 90, height: 0, pieces: 1 },
+            selected: { name: 'cone', row: false, heading: 90, height: 0, tiltForward: 0, tiltSideways: -12.4,
+                followSlope: true, pieces: 1 },
         }));
         assert.equal(textOf(app.query('.bc-part-name')), 'cone');
+        const slope = () => [...labelRow(app, 'Follow slope').querySelectorAll('button')];
+        const litSlope = () => slope().filter(element => element.classList.contains('on')).map(textOf);
+        assert.deepEqual(litSlope(), ['On']);
+        assert.equal(rowField(app, 'Tilt sideways').value, '-12.4');
         const mark = world.lua.length;
         const stepper = label => [...rowField(app, label).closest('.bc-row').querySelectorAll('button')];
         await press(app, stepper('Heading').find(element => textOf(element) === '+5'));
         await press(app, stepper('Height').find(element => textOf(element) === '+'));
         await commit(app, rowField(app, 'Heading'), '-12.5');
         await commit(app, rowField(app, 'Height'), 'high');
+        await press(app, stepper('Tilt forward').find(element => textOf(element) === '+5'));
+        await commit(app, rowField(app, 'Tilt sideways'), '90');
+        await press(app, slope()[0]);
+        await press(app, slope()[1]);
         await pressButton(app, 'Delete');
         assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_part_knob('heading', 95)",
             "beamcomp_init.track_part_knob('height', 0.05)", "beamcomp_init.track_part_knob('heading', -12.5)",
+            "beamcomp_init.track_part_knob('tiltForward', 5)", "beamcomp_init.track_part_knob('tiltSideways', 90)",
+            "beamcomp_init.track_part_knob('followSlope', 0)", "beamcomp_init.track_part_knob('followSlope', 1)",
             'beamcomp_init.track_part_delete()'], 'an unreadable number sends nothing');
         await app.emit('BeamCompTrackState', partsState({
-            selected: { name: 'row of s_concrete_race_barrier', row: true, heading: 45, height: 0, length: 27.456, pieces: 7 },
+            selected: { name: 'row of s_concrete_race_barrier', row: true, heading: 45, height: 0, followSlope: false,
+                length: 27.456, pieces: 7 },
         }));
         assert.equal(textOf(app.query('.bc-part-name')), 'row of s_concrete_race_barrier, 27.46 m, 7 pieces');
+        assert.deepEqual(litSlope(), ['Off'], 'a row has the switch');
+        assert.deepEqual(app.queryAll('.bc-knob > span').map(textOf), ['Heading', 'Height'], 'and no tilt');
     });
 }
 
