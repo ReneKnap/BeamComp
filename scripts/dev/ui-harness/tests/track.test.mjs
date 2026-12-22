@@ -15,6 +15,8 @@ import {
     assertMountLine,
     assertMouseKeyLine, assertMouseRow, assertNameVerdict, assertNewTrack, assertPlaceWith, assertPlacing, assertSave,
     assertSavedList, assertSettings, assertToGrid, assertTypingGuard, assertTypingGuardFallback, assertUndo, UI_BUILD,
+    assertEditSwitch, assertEmptyPartLists, assertPartList, assertPartListAskedOnce, assertPartPlacing,
+    assertPartSearchGuard, assertSelectedPart,
 } from './track.checks.mjs';
 import { APP } from './track.fixtures.mjs';
 
@@ -167,10 +169,38 @@ test('the knob label column is capped at min(30%, 126px), and no caption outgrow
     }
 });
 
-test('every help key the markup and the knob table ask for exists, and every TIPS entry is asked for', async () => {
+test('the Edit switch chooses gates or parts, in the mouse mode only, gates by default', async () => {
+    await assertEditSwitch();
+});
+
+test('parts are placed single or as a row, the crosshair takes a single one, and a nearly full track says so', async () => {
+    await assertPartPlacing();
+});
+
+test('the selected part has its heading, its height and Delete; a row says its length and its pieces', async () => {
+    await assertSelectedPart();
+});
+
+test('the parts list is asked for once per map and never shown on another', async () => {
+    await assertPartListAskedOnce();
+});
+
+test('the parts list opens the race parts first, shows 100 rows at a time and searches names and folders', async () => {
+    await assertPartList();
+});
+
+test('the search field of the parts pauses the game keys', async () => {
+    await assertPartSearchGuard();
+});
+
+test('an empty Lua list of categories or files breaks nothing', async () => {
+    await assertEmptyPartLists();
+});
+
+test('every help key the markup and the knob tables ask for exists, and every TIPS entry is asked for', async () => {
     const { TIPS } = await loadUiModule(MODULE('copy.js'), { world: createWorld() });
-    const { KNOBS } = await loadUiModule(MODULE('track.js'), { world: createWorld() });
-    const used = new Set(KNOBS.map(knob => knob.tip));
+    const { KNOBS, PART_KNOBS } = await loadUiModule(MODULE('track.js'), { world: createWorld() });
+    const used = new Set([...KNOBS, ...PART_KNOBS].map(knob => knob.tip));
     for (const source of vueSources()) {
         for (const [, key] of source.matchAll(/track\.tip\('([A-Za-z]+)'\)/g)) {
             used.add(key);
@@ -187,13 +217,13 @@ test('every help key the markup and the knob table ask for exists, and every TIP
 
 test('the shipped copy carries no dash', async () => {
     const { TIPS } = await loadUiModule(MODULE('copy.js'), { world: createWorld() });
-    const { KNOBS } = await loadUiModule(MODULE('track.js'), { world: createWorld() });
+    const { KNOBS, PART_KNOBS } = await loadUiModule(MODULE('track.js'), { world: createWorld() });
     const texts = [
         ...Object.values(TIPS).flatMap(entry => (typeof entry === 'function'
             ? [entry({ dirty: true, overwriteArmed: true, undoWhat: 'move CP 2' }),
                 entry({ dirty: false, overwriteArmed: false, undoWhat: '' })]
             : [entry])),
-        ...KNOBS.map(knob => knob.label),
+        ...[...KNOBS, ...PART_KNOBS].map(knob => knob.label),
     ];
     for (const source of vueSources()) {
         const template = source.slice(0, source.indexOf('</template>'));

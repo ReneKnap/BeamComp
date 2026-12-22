@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createWorld } from '../lib/world.mjs';
 import { createVfs, REPO_DIR } from '../lib/vfs.mjs';
 import { mountVueApp } from '../lib/vue.mjs';
-import { APP, BINDINGS, idleState, trackList, trackState } from './track.fixtures.mjs';
+import { APP, BARRIER, BINDINGS, idleState, partList, partsState, trackList, trackState } from './track.fixtures.mjs';
 
 export const UI_BUILD = '0.11.0-aicontrol-avoidcars-r1/2026-12-20';
 export const MOUNT_LINE = `[beamcomp.ui] track editor: vue app mounted (ui ${UI_BUILD}, shared vuebase-r1 from /ui/modules/apps/BeamCompShared)`;
@@ -279,6 +279,193 @@ export async function assertUndo({ vfs } = {}) {
         assert.deepEqual(sentSince(world, mark), ['beamcomp_init.track_undo()']);
         await app.emit('BeamCompTrackState', trackState({ canUndo: false }));
         assert.ok(button(app, 'Undo').disabled, 'the last step went');
+    });
+}
+
+// ----- The parts (ADR-0069 amendment 2026-12-22) ---------------------------------------------------------------------
+
+const ASK_FOR_PARTS = 'beamcomp_init.request_track_parts()';
+
+function partRows(app) {
+    return app.queryAll('.bc-part:not(.bc-more)').map(textOf);
+}
+
+async function openParts(app, state = partsState(), list = partList()) {
+    await openSession(app, state);
+    await app.emit('BeamCompTrackParts', list);
+}
+
+function category(app, name) {
+    const found = app.queryAll('.bc-part-category').filter(element => textOf(element).startsWith(name));
+    assert.equal(found.length, 1, `one category "${name}"`);
+    return found[0];
+}
+
+// The Edit switch shows while the mouse mode edits a track, and only then. Gates is the default and today's panel;
+// with Parts the gates' sections go and the parts' come, and a state without parts is a gate state.
+export async function assertEditSwitch({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        const lit = () => app.queryAll('.bc-editbar button').filter(element => element.classList.contains('on')).map(textOf);
+        await app.emit('BeamCompTrackState', idleState({ mouse: true }));
+        assert.equal(app.query('.bc-editbar'), null, 'no track, nothing to edit');
+        await openSession(app, trackState({ mouse: true }));
+        assert.deepEqual(lit(), ['Gates'], 'gates by default');
+        assert.ok(sectionTitles(app).includes('Gates'));
+        const mark = world.lua.length;
+        await pressButton(app, 'Parts');
+        await pressButton(app, 'Gates');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_edit_what('parts')",
+            "beamcomp_init.track_edit_what('gates')"]);
+        await app.emit('BeamCompTrackState', partsState());
+        assert.deepEqual(lit(), ['Parts']);
+        assert.ok(!sectionTitles(app).includes('Gates'), 'the gates went');
+        assert.ok(!sectionTitles(app).includes('Place with the mouse'));
+        assert.ok(sectionTitles(app).includes('Place parts with the mouse'));
+        await app.emit('BeamCompTrackState', partsState({}, { mouse: false }));
+        assert.equal(app.query('.bc-editbar'), null, 'from the car there are gates only');
+        assert.ok(sectionTitles(app).includes('Gates'));
+        assert.ok(!sectionTitles(app).includes('Place parts with the mouse'));
+    });
+}
+
+// Placing: single or row, the chosen part's name, the crosshair for a single chosen part only, the key line in the
+// parts' words, and how full the track is.
+export async function assertPartPlacing({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await openParts(app);
+        const litForm = () => app.queryAll('.bc-form-seg button').filter(element => element.classList.contains('on')).map(textOf);
+        assert.deepEqual(litForm(), ['Single']);
+        assert.equal(textOf(app.query('.bc-chosen')), 'Chosen: s_concrete_race_barrier');
+        assert.ok(app.texts().includes('Keys: Delete deletes the selected part, Ctrl+Z undoes, Enter places at the crosshair.'));
+        assert.equal(textOf(app.query('.bc-parts-count')), '7 of 697 pieces placed.');
+        const mark = world.lua.length;
+        await pressButton(app, 'Row');
+        await pressButton(app, 'Single');
+        await pressButton(app, 'Place at crosshair');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_part_form('row')",
+            "beamcomp_init.track_part_form('single')", 'beamcomp_init.track_crosshair()']);
+        const singleHint = textOf(app.query('.bc-parts-hint'));
+        await app.emit('BeamCompTrackState', partsState({ form: 'row', fill: 0.918, nearlyFull: true, pieces: 640 }));
+        assert.deepEqual(litForm(), ['Row']);
+        assert.ok(button(app, 'Place at crosshair').disabled, 'a row needs two points');
+        assert.equal(textOf(app.query('.bc-parts-count')), '640 of 697 pieces placed. The track is nearly full (91 %).');
+        const rowHint = textOf(app.query('.bc-parts-hint'));
+        assert.notEqual(rowHint, singleHint, 'the hint follows the form');
+        assert.doesNotMatch(`${singleHint} ${rowHint}`, /--|—|–/);
+        await app.emit('BeamCompTrackState', partsState({ file: null, name: null }));
+        assert.equal(textOf(app.query('.bc-chosen')), 'Choose a part in the list below.');
+        assert.ok(button(app, 'Place at crosshair').disabled, 'nothing chosen');
+        await app.emit('BeamCompTrackState', partsState({}, { mouseKeys: false }));
+        assert.ok(app.texts().includes('The click and the keys are not available. Use Place at crosshair.'));
+    });
+}
+
+// The selected part: its name, a row with its length and pieces, heading and height as knobs, delete.
+export async function assertSelectedPart({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await openParts(app);
+        assert.ok(!sectionTitles(app).includes('Selected part'), 'nothing selected');
+        await app.emit('BeamCompTrackState', partsState({
+            selected: { name: 'cone', row: false, heading: 90, height: 0, pieces: 1 },
+        }));
+        assert.equal(textOf(app.query('.bc-part-name')), 'cone');
+        const mark = world.lua.length;
+        const stepper = label => [...rowField(app, label).closest('.bc-row').querySelectorAll('button')];
+        await press(app, stepper('Heading').find(element => textOf(element) === '+5'));
+        await press(app, stepper('Height').find(element => textOf(element) === '+'));
+        await commit(app, rowField(app, 'Heading'), '-12.5');
+        await commit(app, rowField(app, 'Height'), 'high');
+        await pressButton(app, 'Delete');
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_part_knob('heading', 95)",
+            "beamcomp_init.track_part_knob('height', 0.05)", "beamcomp_init.track_part_knob('heading', -12.5)",
+            'beamcomp_init.track_part_delete()'], 'an unreadable number sends nothing');
+        await app.emit('BeamCompTrackState', partsState({
+            selected: { name: 'row of s_concrete_race_barrier', row: true, heading: 45, height: 0, length: 27.456, pieces: 7 },
+        }));
+        assert.equal(textOf(app.query('.bc-part-name')), 'row of s_concrete_race_barrier, 27.46 m, 7 pieces');
+    });
+}
+
+// The list is asked for once per map, when the parts are first shown, and never with a push; a list of another map is
+// not shown.
+export async function assertPartListAskedOnce({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        const asked = () => world.lua.filter(line => line === ASK_FOR_PARTS).length;
+        await openSession(app, trackState({ mouse: true, parts: { what: 'gates', map: 'west_coast_usa' } }));
+        assert.equal(asked(), 0, 'gates need no list');
+        await app.emit('BeamCompTrackState', partsState());
+        await app.emit('BeamCompTrackState', partsState());
+        assert.equal(asked(), 1, 'one question while the answer is out');
+        assert.ok(app.texts().includes('Reading the parts of this map.'));
+        await app.emit('BeamCompTrackParts', partList());
+        await app.emit('BeamCompTrackState', trackState({ mouse: true }));
+        await app.emit('BeamCompTrackState', partsState());
+        assert.equal(asked(), 1, 'the list stands for the whole map');
+        assert.ok(app.queryAll('.bc-part-category').length > 0);
+        await app.emit('BeamCompTrackState', partsState({ map: 'utah' }));
+        assert.equal(asked(), 2, 'another map has other parts');
+        assert.equal(app.queryAll('.bc-part-category').length, 0, 'the old list is not shown on it');
+    });
+}
+
+// Choosing: the race parts are open first, one category at a time, 100 rows and then more, a search over all
+// categories by name and folder, and a click tells GE the file.
+export async function assertPartList({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await openParts(app);
+        assert.deepEqual(app.queryAll('.bc-part-category').map(element => textOf(element.firstElementChild)),
+            ['Race', 'Map: Buildings', 'Objects']);
+        assert.deepEqual(partRows(app), ['s_concrete_race_barrier', 'cone'], 'the race parts are open');
+        assert.deepEqual(app.queryAll('.bc-part.sel').map(textOf), ['s_concrete_race_barrier'], 'the chosen one is lit');
+        const mark = world.lua.length;
+        await press(app, app.queryAll('.bc-part')[1]);
+        assert.deepEqual(sentSince(world, mark), ["beamcomp_init.track_part_choose('/art/shapes/race/cone.dae')"]);
+        await press(app, category(app, 'Objects'));
+        assert.equal(partRows(app).length, 100, 'one category open, 100 rows of it');
+        await press(app, app.query('.bc-more'));
+        assert.equal(partRows(app).length, 200);
+        assert.equal(textOf(app.query('.bc-more')), 'Show more (30 left)');
+        await press(app, app.query('.bc-more'));
+        assert.equal(partRows(app).length, 230);
+        assert.equal(app.query('.bc-more'), null);
+        await press(app, category(app, 'Objects'));
+        assert.equal(partRows(app).length, 0, 'a second click closes it');
+        await commit(app, rowField(app, 'Search'), ' Barrier ');
+        assert.deepEqual(partRows(app), ['s_concrete_race_barrier', 'barrier_wall'], 'over all categories, any case');
+        assert.equal(app.queryAll('.bc-part-category').length, 0, 'a search is one list');
+        await commit(app, rowField(app, 'Search'), 'barrier buildings');
+        assert.deepEqual(partRows(app), ['barrier_wall'], 'all words, the folder counts');
+        await commit(app, rowField(app, 'Search'), 'crate');
+        assert.equal(partRows(app).length, 100, 'a long answer comes in pages too');
+        await commit(app, rowField(app, 'Search'), 'nosuchpart');
+        assert.ok(app.texts().includes('No part has this in its name or folder.'));
+    });
+}
+
+// Typing in the search field pauses the game's keys like every other field, or Delete would delete the selected part.
+export async function assertPartSearchGuard({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app, world }) => {
+        await openParts(app);
+        world.textInput.length = 0;
+        const search = rowField(app, 'Search');
+        search.focus();
+        search.blur();
+        assert.deepEqual(world.textInput, ['focus text', 'blur text']);
+    });
+}
+
+// An empty Lua list arrives as {}: neither the categories nor a category's files may throw.
+export async function assertEmptyPartLists({ vfs } = {}) {
+    await withPanel({ vfs }, async ({ app }) => {
+        await openParts(app, partsState(), partList({ categories: {}, count: 0 }));
+        assert.equal(app.queryAll('.bc-part-category').length, 0);
+        await app.emit('BeamCompTrackParts', partList({ categories: [{ name: 'Race', files: {} }] }));
+        assert.equal(partRows(app).length, 0);
+        await commit(app, rowField(app, 'Search'), 'barrier');
+        assert.ok(app.texts().includes('No part has this in its name or folder.'));
+        await app.emit('BeamCompTrackParts', partList());
+        assert.equal(rowField(app, 'Search').value, '', 'a new list starts without a search');
+        assert.deepEqual(partRows(app)[0], BARRIER.match(/([^/]+)\.dae$/)[1]);
     });
 }
 
